@@ -69,12 +69,9 @@ static char **completion_parse(char **arg, struct comp_rules *rules,
         *mode = c;
       } else if ((opt = strchr(completion_shortcuts, c)) &&
                  strcmp(builtin, "compopt")) {
-        static const int actions[] = {
-          C_ALIAS, C_BUILTIN, C_COMMAND, C_DIRECTORY, C_EXPORT, C_FILE,
-          C_GROUP, C_JOB, C_KEYWORD, C_SERVICE, C_USER, C_VARIABLE
-        };
-
-        rules->actions |= 1U<<actions[opt-completion_shortcuts];
+        // A shortcut uses the first action with that initial.
+        for (action = 0; completion_actions[action][0]!=c; action++);
+        rules->actions |= 1U<<action;
       } else {
         opt = strchr(completion_values, c);
         if (c!='o' && (!strcmp(builtin, "compopt") || (!opt && c!='A')))
@@ -496,7 +493,7 @@ static int completion_store_array(char *name, struct sh_fcall *frame,
   int i;
   char index[32];
 
-  if (!var || check_rovar(var)) return 1;
+  if (!var) return 1;
   array_clear(var);
   for (i = 0; i<items->c; i++) {
     snprintf(index, sizeof(index), "%d", i);
@@ -690,7 +687,8 @@ static void completion_filter(struct sh_arg *matches, struct comp_rules *rules,
 static int completion_generate(struct sh_arg *matches, struct comp_rules *rules,
   struct comp_input *input)
 {
-  char *typed = completion_unquote(input->current);
+  char *typed = input->line ? completion_unquote(input->current)
+                            : xstrdup(input->current);
   int i, rc = 0, interactive = !!input->line && dashi();
   glob_t paths = {0};
 
