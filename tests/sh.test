@@ -714,6 +714,9 @@ shxpect 'set -u' I$'set -u; echo $walrus\n' REwalrus X
 testing 'source file' 'source input' 'hello\n' 'echo hello \\\n' ''
 testing '. file' '. input' 'hello\n' 'echo hello \\\n' ''
 testing 'source no newline' 'source input' 'hello \\\n' 'echo hello \\' ''
+testing 'BASH_SOURCE for a sourced file and its function' \
+  'source input; show_source' 'input\ninput\n' \
+  'echo "${BASH_SOURCE[0]}"\nshow_source() { echo "${BASH_SOURCE[0]}"; }\n' ''
 testing 'source continues' 'echo hello; source <(echo false); echo $?' \
   'hello\n1\n' '' ''
 testing 'source returns' 'source <(echo return 37); echo $?' '37\n' '' ''
@@ -979,6 +982,31 @@ testing 'type -pa shows +x if not first' "$A"'type -p noexec' 'sub2/noexec\n' ''
 unset A
 
 # well ah do declare
+
+tst 'indexed arrays preserve sparse indices and quoted elements' \
+  'a=(zero "two words" [7]=last); i=6; a[i + 1]+=!; a+=(after)
+   printf "%s\n" "${#a[@]}" "${!a[*]}" "${a[1]}" "${a[-1]}"
+   unset "a[7]"; printf "%s\n" "${!a[*]}"' \
+  '4\n0 1 7 8\ntwo words\nafter\n0 1 8\n'
+tst 'associative arrays accept computed keys and survive declare round trip' \
+  'declare -A a=(["a b"]=one [other]="two words")
+   key="a b"; a[$key]+=more; array_text=$(declare -p a); unset a
+   eval "$array_text"; printf "%s\n" "${a[$key]}" "${a[other]}" "${#a[@]}"' \
+  'onemore\ntwo words\n2\n'
+tst 'local and global array declarations have independent storage' \
+  'declare -a a=(outer)
+   f() { local -A a=([key]=inner); declare -gA g=([key]=global)
+     printf "%s\n" "${a[key]}"; }
+   f; printf "%s\n" "${a[0]}" "${g[key]}"' \
+  'inner\nouter\nglobal\n'
+tst 'array expansions split only between elements and pass no empty arguments' \
+  'count() { echo "$#"; }; a=(); count "${a[@]}"
+   a=("one two" three "four five"); count "${a[@]}"
+   printf "%s\n" "${a[@]:1:2}"' \
+  '0\n3\nthree\nfour five\n'
+tst 'compound append supports command substitution and preserves old entries' \
+  'a=(original); a+=( $(printf "one two") ); printf "%s\n" "${a[@]}"' \
+  'original\none\ntwo\n'
 
 $BROKEN shxpect 'declare -r' I$'declare -r abc=123\n' E"$P" I$'declare +r abc\n' \
   RE$'abc.*readonly' I$'echo $?\n' O$'1\n'

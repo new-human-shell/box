@@ -49,14 +49,14 @@ USE_SH(NEWTOY(break, ">1", TOYFLAG_NOFORK))
 USE_SH(NEWTOY(cd, ">1LP[-LP]", TOYFLAG_NOFORK))
 USE_SH(NEWTOY(command, "^pVv", TOYFLAG_NOFORK))
 USE_SH(NEWTOY(continue, ">1", TOYFLAG_NOFORK))
-USE_SH(NEWTOY(declare, "pAailunxr", TOYFLAG_NOFORK))
+USE_SH(NEWTOY(declare, "gpAailunxr[!aA]", TOYFLAG_NOFORK))
  // TODO tpgfF
 USE_SH(NEWTOY(eval, 0, TOYFLAG_NOFORK))
 USE_SH(NEWTOY(exec, "^cla:", TOYFLAG_NOFORK))
 USE_SH(NEWTOY(exit, 0, TOYFLAG_NOFORK))
 USE_SH(NEWTOY(export, "np", TOYFLAG_NOFORK))
 USE_SH(NEWTOY(jobs, "lnprs", TOYFLAG_NOFORK))
-USE_SH(NEWTOY(local, 0, TOYFLAG_NOFORK))
+USE_SH(NEWTOY(local, "aA[!aA]", TOYFLAG_NOFORK))
 USE_SH(NEWTOY(return, ">1", TOYFLAG_NOFORK))
 USE_SH(NEWTOY(set, 0, TOYFLAG_NOFORK))
 USE_SH(NEWTOY(shift, ">1", TOYFLAG_NOFORK))
@@ -205,10 +205,11 @@ config DECLARE
   default n
   depends on SH
   help
-    usage: declare [-pAailunxr] [NAME...]
+    usage: declare [-gpAailunxr] [NAME...]
 
     Set or print variable attributes and values.
 
+    -g	Use the global scope
     -p	Print variables instead of setting
     -A	Associative array
     -a	Indexed array
@@ -312,11 +313,12 @@ config LOCAL
   default n
   depends on SH
   help
-    usage: local [NAME[=VALUE]...]
+    usage: local [-aA] [NAME[=VALUE]...]
 
     Create a local variable that lasts until return from this function.
     With no arguments lists local variables in current function context.
-    TODO: implement "declare" options.
+    -a	Indexed array
+    -A	Associative array
 
 config RETURN
   bool
@@ -433,7 +435,7 @@ GLOBALS(
 
   // Callable function array
   struct sh_function {
-    char *name;
+    char *name, *filename;
     struct sh_pipeline {  // pipeline segments: linked list of arg w/metadata
       struct sh_pipeline *next, *prev, *end;
       short count, here, type, noalias;
@@ -456,12 +458,19 @@ GLOBALS(
     struct sh_vars {
       long flags;
       char *str;
+      struct sh_array {
+        struct sh_array_entry {
+          char *key, *value;
+          long long index;
+        } *entry;
+        size_t count, capacity;
+      } *array;
     } *vars;
     long varslen, varscap, shift, lineno, signal;
 
     struct sh_function *function;
     FILE *source;
-    char *ifs, *name, *_;
+    char *ifs, *name, *filename, *_;
     struct sh_pipeline *pl;
     struct sh_arg arg;
     struct arg_list *delete;
@@ -575,6 +584,23 @@ static long get_lineno(struct sh_fcall **fff)
   return ff->pl ? ff->pl->lineno : ff->lineno;
 }
 
+static char *source_name(struct sh_fcall *ff)
+{
+  return ff->function ? ff->function->filename : ff->filename;
+}
+
+static char *current_source(void)
+{
+  struct sh_fcall *ff = TT.ff;
+  char *name;
+
+  do {
+    if ((name = source_name(ff))) return name;
+  } while ((ff = ff->next)!=TT.ff);
+
+  return 0;
+}
+
 // are we interactive?
 static int dashi(void)
 {
@@ -655,6 +681,7 @@ static void arg_add_del(struct sh_arg *arg, char *data,struct arg_list **delete)
 #define VAR_EXPORT    (1<<2)
 #define VAR_READONLY  (1<<1)
 #define VAR_MAGIC     (1<<0)
+#define VAR_ARRAY_TYPES (VAR_ARRAY|VAR_DICT)
 
 // return length of valid variable name
 static char *varend(char *s)
@@ -663,6 +690,41 @@ static char *varend(char *s)
   while (*s>' ' && (*s=='_' || !ispunct(*s))) s++;
 
   return s;
+}
+
+static char *parse_word(char *start, int early);
+static char *expand_one_arg(char *new, unsigned flags);
+
+// Return the closing bracket of a subscript, ignoring quoted brackets.
+static char *subscript_end(char *s)
+{
+  int depth = 1;
+
+  for (s++; *s; s++) {
+    if (strchr("'\"\\\x60", *s) || (*s=='$' && strchr("({['", s[1]))) {
+      char *end = parse_word(s, 1);
+
+      if (end && end!=(void *)1 && end>s) s = end-1;
+    } else if (*s=='[') depth++;
+    else if (*s==']' && !--depth) return s;
+  }
+
+  return 0;
+}
+
+// Return the '=' after the name and optional subscript/append operator.
+static char *assignment_eq(char *s)
+{
+  char *end = varend(s);
+
+  if (*end=='[') {
+    if (!(end = subscript_end(end))) return 0;
+    end++;
+  }
+  if (end==s) return 0;
+  end += (*end=='+');
+
+  return *end=='=' ? end : 0;
 }
 
 // Return offset of [+]= in variable assignment
@@ -678,15 +740,26 @@ static unsigned peoff(char *s)
 // Is this a variable assignment ending in [+]=
 static int isassign(char *s)
 {
-  unsigned len = peoff(s);
-
-  return (len && s[len]);
+  return varend(s)!=s && !!assignment_eq(s);
 }
 
 // TODO: this has to handle VAR_NAMEREF, but return dangling symlink
 // Also, unset -n, also "local ISLINK" to parent var.
 // Return sh_vars * or 0 if not found.
 // Sets *pff to fcall (only if found), only returns whiteouts when pff not NULL
+static struct sh_vars *findvar_frame(char *name, int len, struct sh_fcall *ff)
+{
+  long i = ff->varslen;
+
+  while (i--) {
+    struct sh_vars *var = ff->vars+i;
+
+    if (!strncmp(var->str, name, len) && var->str[len]=='=') return var;
+  }
+
+  return 0;
+}
+
 static struct sh_vars *findvar(char *name, struct sh_fcall **pff)
 {
   int len = varend(name)-name;
@@ -694,10 +767,9 @@ static struct sh_vars *findvar(char *name, struct sh_fcall **pff)
 
   // advance through locals to global context, ignoring whiteouts
   if (len) do {
-    struct sh_vars *var = ff->vars+ff->varslen;
+    struct sh_vars *var = findvar_frame(name, len, ff);
 
-    if (var) while (var--!=ff->vars) {
-      if (strncmp(var->str, name, len) || var->str[len]!='=') continue;
+    if (var) {
       if (pff) *pff = ff;
       else if (var->flags&VAR_WHITEOUT) return 0;
 
@@ -708,12 +780,44 @@ static struct sh_vars *findvar(char *name, struct sh_fcall **pff)
   return 0;
 }
 
+// Indexed arrays store only occupied indices, in numeric order.
+static size_t array_slot(struct sh_array *array, int dict, const char *key,
+  long long index, int *found)
+{
+  size_t i = 0;
+
+  *found = 0;
+  for (; array && i<array->count; i++) {
+    struct sh_array_entry *entry = array->entry+i;
+
+    if (dict) *found = !strcmp(entry->key, key);
+    else {
+      *found = entry->index == index;
+      if (entry->index>index) break;
+    }
+    if (*found) break;
+  }
+
+  return i;
+}
+
+static char *array_value(struct sh_vars *var, const char *key)
+{
+  int found, dict = !!(var->flags&VAR_DICT);
+  size_t slot = array_slot(var->array, dict, key, dict ? 0 : atoll(key),
+    &found);
+
+  return found ? var->array->entry[slot].value : 0;
+}
+
 // get value of variable starting at s.
 static char *getvar(char *s)
 {
   struct sh_vars *var = findvar(s, 0);
 
-  if (!var) return 0;
+  if (!var) return varend(s)-s==11 && !strncmp(s, "BASH_SOURCE", 11)
+    ? current_source() : 0;
+  if (var->flags&VAR_ARRAY_TYPES) return array_value(var, "0");
 
   if (var->flags & VAR_MAGIC) {
     char c = *var->str;
@@ -744,8 +848,7 @@ static struct sh_vars *addvar(char *s, struct sh_fcall *ff)
     ff->varscap += 32;
     ff->vars = xrealloc(ff->vars, (ff->varscap)*sizeof(*ff->vars));
   }
-  ff->vars[ff->varslen].flags = 0;
-  ff->vars[ff->varslen].str = s;
+  ff->vars[ff->varslen] = (struct sh_vars){.str = s};
 
   return ff->vars+ff->varslen++;
 }
@@ -803,7 +906,7 @@ static int recalculate(long long *dd, char **ss, int lvl)
   // If we got a variable, evaluate its contents to set *dd
   if (var) {
     // Recursively evaluate, catching x=y; y=x; echo $((x))
-    if (TT.recursion==100) {
+    if (TT.recursion++==100) {
       sherror_msg("recursive occlusion");
       --TT.recursion;
 
@@ -1008,8 +1111,6 @@ static void cache_ifs(char *s, struct sh_fcall *ff)
 
 // declare -aAilnrux
 // ft
-// TODO VAR_ARRAY VAR_DICT
-
 // Error and return 1 for readonly variable
 static int check_rovar(struct sh_vars *var)
 {
@@ -1020,6 +1121,118 @@ static int check_rovar(struct sh_vars *var)
   }
 
   return 0;
+}
+
+static void array_clear(struct sh_vars *var)
+{
+  struct sh_array *array = var->array;
+  size_t i;
+
+  if (!array) return;
+  for (i = 0; i<array->count; i++) {
+    free(array->entry[i].key);
+    free(array->entry[i].value);
+  }
+  free(array->entry);
+  free(array);
+  var->array = 0;
+}
+
+// Store a value using a literal key (decimal for indexed arrays).
+static int array_set(struct sh_vars *var, char *key, char *value, int append)
+{
+  struct sh_array *array = var->array;
+  struct sh_array_entry *entry;
+  int found, dict = !!(var->flags&VAR_DICT);
+  long long index = dict ? 0 : atoll(key);
+  size_t slot;
+
+  if (check_rovar(var)) return 1;
+  if (!*key || index<0) {
+    sherror_msg("%.*s: bad array subscript", (int)(varend(var->str)-var->str),
+      var->str);
+
+    return 1;
+  }
+  var->flags &= ~VAR_WHITEOUT;
+  if (!array) array = var->array = xzalloc(sizeof(*array));
+  slot = array_slot(array, dict, key, index, &found);
+  if (found) {
+    entry = array->entry+slot;
+    value = append ? xmprintf("%s%s", entry->value, value) : xstrdup(value);
+    free(entry->value);
+    entry->value = value;
+  } else {
+    if (array->count==array->capacity) {
+      array->capacity += 16;
+      array->entry = xrealloc(array->entry, array->capacity*sizeof(*entry));
+    }
+    entry = array->entry+slot;
+    memmove(entry+1, entry, (array->count++-slot)*sizeof(*entry));
+    *entry = (struct sh_array_entry){xstrdup(key), xstrdup(value), index};
+  }
+
+  return 0;
+}
+
+static void array_collect(struct sh_vars *var, struct sh_arg *arg, int keys,
+  struct arg_list **delete)
+{
+  size_t i;
+
+  if (!var || (var->flags&VAR_WHITEOUT)) return;
+  if (!(var->flags&VAR_ARRAY_TYPES))
+    arg_add_del(arg, xstrdup(keys ? "0" : varend(var->str)+1), delete);
+  else if (var->array) for (i = 0; i<var->array->count; i++) {
+    struct sh_array_entry *entry = var->array->entry+i;
+
+    arg_add_del(arg, xstrdup(keys ? entry->key : entry->value), delete);
+  }
+  if (arg->v) push_arg(delete, arg->v);
+}
+
+static void source_collect(struct sh_arg *arg, int keys, struct arg_list **delete)
+{
+  struct sh_fcall *ff = TT.ff;
+
+  do {
+    char *name = source_name(ff);
+
+    if (name) arg_add_del(arg, keys ? xmprintf("%d", arg->c) : xstrdup(name),
+      delete);
+  } while ((ff = ff->next)!=TT.ff);
+  if (arg->v) push_arg(delete, arg->v);
+}
+
+// Find or create a typed array, in ff when explicitly scoped there.
+static struct sh_vars *array_var(char *name, struct sh_fcall *ff, long type)
+{
+  int len = varend(name)-name;
+  struct sh_fcall *owner;
+  struct sh_vars *var = ff ? findvar_frame(name, len, ff) : findvar(name, &owner);
+
+  if (!var) {
+    var = addvar(xmprintf("%.*s=", len, name), ff ? : TT.ff->prev);
+    var->flags = type ? : VAR_ARRAY;
+  } else if (check_rovar(var)) return 0;
+  else if (var->flags&VAR_ARRAY_TYPES) {
+    if (type && !(var->flags&type)) {
+      sherror_msg("%.*s: cannot change array type", len, name);
+
+      return 0;
+    }
+  } else {
+    int set = !(var->flags&VAR_WHITEOUT);
+    char *str = xmprintf("%.*s=", len, name);
+
+    var->flags = (var->flags&~VAR_WHITEOUT) | (type ? : VAR_ARRAY);
+    if (set) array_set(var, "0", var->str+len+1, 0);
+    if (!(var->flags&VAR_NOFREE)) free(var->str);
+    var->flags &= ~VAR_NOFREE;
+    var->str = str;
+  }
+
+  return var;
 }
 
 // Assign new name=value string for existing variable. s takes x=y or x+=y
@@ -1120,7 +1333,7 @@ static struct sh_vars *setvar_long(char *s, int freeable, struct sh_fcall *ff)
   struct sh_fcall *new;
 
   if (!s) return 0;
-  if (!ff && !isassign(s)) {
+  if (!ff && (!peoff(s) || !s[peoff(s)])) {
     sherror_msg("bad setvar %s\n", s);
     if (freeable) free(s);
 
@@ -1143,6 +1356,14 @@ static struct sh_vars *setvar_long(char *s, int freeable, struct sh_fcall *ff)
     }
     flags |= VAR_NOFREE*!freeable;
     (vv = addvar(s, ff = ff ? : TT.ff->prev))->flags = flags;
+  } else if (vv->flags&VAR_ARRAY_TYPES) {
+    unsigned len = peoff(s);
+    int fail = len && s[len] && array_set(vv, "0", s+len+1+(s[len]=='+'),
+      s[len]=='+');
+
+    if (freeable) free(s);
+
+    return fail ? 0 : vv;
   } else {
     ff = new;
     if (!setvar_found(s, freeable, vv)) return 0;
@@ -1169,6 +1390,7 @@ static int unsetvar(char *name)
   if (!len || name[len]) return 0;
   if (check_rovar(var = findvar(name, &ff))) return 1;
   if (!var || (var->flags&VAR_WHITEOUT)) return 0;
+  array_clear(var);
 
   // turn local into whiteout
   if (ff != TT.ff->prev) {
@@ -1207,7 +1429,8 @@ static struct sh_vars **visible_vars(int exports)
       vv = ff->vars+ii;
 
       // This will "look through" local vars to find overmounted exports
-      if (exports && (vv->flags&(VAR_WHITEOUT|VAR_EXPORT))!=VAR_EXPORT)
+      if (exports && !(vv->flags&VAR_ARRAY_TYPES)
+        && (vv->flags&(VAR_WHITEOUT|VAR_EXPORT))!=VAR_EXPORT)
         continue;
 
       len = 1+(varend(vv->str)-vv->str);
@@ -1223,33 +1446,58 @@ static struct sh_vars **visible_vars(int exports)
     if (ff->next == TT.ff) break;
   }
 
+  if (!arg.v) arg_add(&arg, 0);
+
   return (void *)arg.v;
+}
+
+static char *declare_quote(char *out, char *value)
+{
+  *out++ = '"';
+  for (; *value; *out++ = *value++)
+    if (strchr("$\"\\`", *value)) *out++ = '\\';
+  *out++ = '"';
+  *out = 0;
+
+  return out;
 }
 
 // malloc declare -x "escaped string"
 static char *declarep(struct sh_vars *var)
 {
-  char *types = "rxnuliaA", *esc = "$\"\\`", *in, flags[16], *out = flags, *ss;
+  char *types = "rxnuliaA", flags[16], *out = flags, *ss;
+  size_t size = 24+2*strlen(var->str), i;
   int len;
 
   for (len = 0; types[len]; len++) if (var->flags&(2<<len)) *out++ = types[len];
   if (out==flags) *out++ = '-';
   *out = 0;
-  len = out-flags;
 
-  for (in = var->str; *in; in++) len += !!strchr(esc, *in);
-  len += in-var->str;
-  ss = xmalloc(len+15);
+  if (var->array) for (i = 0; i<var->array->count; i++) {
+    struct sh_array_entry *entry = var->array->entry+i;
+
+    size += 10+2*(strlen(entry->key)+strlen(entry->value));
+  }
+  ss = xmalloc(size);
 
   len = varend(var->str)-var->str;
   out = ss + sprintf(ss, "declare -%s %.*s", flags, len, var->str);
-  if (var->flags != VAR_MAGIC)  {
-    out = stpcpy(out, "=\"");
-    for (in = var->str+len+1; *in; *out++ = *in++)
-      if (strchr(esc, *in)) *out++ = '\\';
-    *out++ = '"';
-  }
-  *out = 0;
+  if (var->flags&VAR_ARRAY_TYPES) {
+    if (var->array) {
+      out = stpcpy(out, "=(");
+      for (i = 0; i<var->array->count; i++) {
+        struct sh_array_entry *entry = var->array->entry+i;
+
+        if (i) *out++ = ' ';
+        *out++ = '[';
+        out = (var->flags&VAR_DICT)
+          ? declare_quote(out, entry->key) : stpcpy(out, entry->key);
+        out = declare_quote(stpcpy(out, "]="), entry->value);
+      }
+      strcpy(out, ")");
+    }
+  } else if (var->flags != VAR_MAGIC) declare_quote(stpcpy(out, "="),
+    var->str+len+1);
 
   return ss;
 }
@@ -1282,6 +1530,13 @@ static char *parse_word(char *start, int early)
   } else if ((ii = anystrz(ss, redirectors))) return ss+ii;
   if (strstart(&end, "((")) toybuf[quote++] = 254;
 
+  // Array assignments are single words, including whitespace in their
+  // subscripts and between the parentheses of a compound value.
+  if (!early && (ss = assignment_eq(start))) {
+    end = ss+1;
+    if (*end=='(') toybuf[quote++] = ')', end++;
+  }
+
   // Loop to find end of this word
   while (*end) {
     // If we're stopping early and already handled a symbol...
@@ -1306,6 +1561,17 @@ static char *parse_word(char *start, int early)
           else if (qq==255) toybuf[quote-1] = ')';
         } else if (ii==')') quote--;
       } else if (ii==(qq&127)) quote--;        // matching end quote
+      else if (ii=='[' && (qq==']' || qq=='}')) {
+        // In a braced parameter, '[' starts a subscript only after its name.
+        ss = end-1;
+        if (qq=='}') {
+          while (ss>start && (isalnum(ss[-1]) || ss[-1]=='_')) ss--;
+          if (ss>start && (ss[-1]=='#' || ss[-1]=='!')) ss--;
+        }
+        if (qq==']' || (ss>start && ss[-1]=='{'))
+          toybuf[quote++] = ']';
+        else end--, ii = 0;
+      }
       else if (qq!='\'') end--, ii = 0;  // single quote claims everything
       if (ii) continue;                  // fall through for other quote types
 
@@ -1511,6 +1777,7 @@ static void free_function(struct sh_function *funky)
   if (!funky || --funky->refcount) return;
 
   free(funky->name);
+  free(funky->filename);
   llist_traverse(funky->pipeline, free_pipeline);
   free(funky);
 }
@@ -1540,9 +1807,11 @@ static void end_fcall(void)
   if (ff->pp == (void *)1) _exit(toys.exitval);
 
   // Free local vars then update $_ in other vars
-  while (ff->varslen)
+  while (ff->varslen) {
     if (!(ff->vars[--ff->varslen].flags&VAR_NOFREE))
       free(ff->vars[ff->varslen].str);
+    array_clear(ff->vars+ff->varslen);
+  }
   free(ff->vars);
   ff->vars = 0;
   if (ff->_) setvarval("_", ff->_);
@@ -2104,6 +2373,42 @@ static void do_prompt(char *buf)
 #define NO_TILDE (1<<4)    // ~username/path
 #define NO_NULL  (1<<5)    // Expand to "" instead of NULL
 #define NO_IFS   (1<<6)    // Use ' ' instead of $IFS to combine $*
+
+static long long array_max(struct sh_vars *var)
+{
+  if (!var || (var->flags&VAR_WHITEOUT)) return -1;
+  if (!(var->flags&VAR_ARRAY_TYPES)) return 0;
+  if (var->array && var->array->count)
+    return var->array->entry[var->array->count-1].index;
+
+  return -1;
+}
+
+// Expand a subscript once. Indexed subscripts use shell arithmetic.
+static char *array_key(char *start, char *end, int dict, long long max)
+{
+  char *raw = xstrndup(start, end-start), *key, *s;
+  long long index;
+
+  key = expand_one_arg(raw, NO_IFS|NO_NULL);
+  if (key!=raw) free(raw);
+  if (!key) return 0;
+  if (dict && *key) return key;
+  s = key;
+  if (!dict && recalculate(&index, &s, 0) && !*s) {
+    if (index<0 && max>=0) index += max, index++;
+    if (index>=0) {
+      free(key);
+
+      return xmprintf("%lld", index);
+    }
+  }
+  sherror_msg("%s: bad array subscript", key);
+  free(key);
+
+  return 0;
+}
+
 // expand str appending to arg using above flag defines, add mallocs to delete
 // if ant not null, save wildcard deck there instead of expanding vs filesystem
 // If measure stop at *measure and return input bytes consumed in *measure
@@ -2146,7 +2451,7 @@ static int expand_arg_nobrace(struct sh_arg *arg, char *str, unsigned flags,
   if (!ant) ant = &deck;
   for (; (cc = str[ii++]); str!=new && (new[oo] = 0)) {
     struct sh_arg aa = {0};
-    int nosplit = 0;
+    int nosplit = 0, array_ref = 0, array_list = 0;
 
     if (measure && cc==*measure) break;
 
@@ -2248,9 +2553,9 @@ static int expand_arg_nobrace(struct sh_arg *arg, char *str, unsigned flags,
 
         continue;
       } else if (cc == '{') {
-        // Skip escapes to find }, parse_word() guarantees ${} terminates
-        for (cc = *++ss; str[ii] != '}'; ii++) if (str[ii]=='\\') ii++;
-        ii++;
+        // Locate the matching brace even when the subscript expands a variable.
+        ii = parse_word(ss-1, 1)-str;
+        cc = *++ss;
 
         if (cc == '}') ifs = (void *)1;
         else if (strchr("#!", cc)) ss++;
@@ -2260,12 +2565,54 @@ static int expand_arg_nobrace(struct sh_arg *arg, char *str, unsigned flags,
         if (!jj && strchr("-?@", *ss)) if (ss[++jj]!='}' && ss[-1]!='{') ss--;
         slice = ss+jj;        // start of :operation
 
-        if (!jj) {
+        if (*slice=='[' && varend(ss)==slice && jj) {
+          struct sh_vars *var = findvar(ss, 0);
+          char *end = subscript_end(slice);
+          struct sh_arg sources = {0};
+          int source = !var && jj==11 && !strncmp(ss, "BASH_SOURCE", jj);
+
+          array_ref = 1;
+          if (!end || end>=str+ii) goto barf;
+          if (source) source_collect(&sources, cc=='!', delete);
+          if (end==slice+2 && strchr("@*", slice[1])) {
+            if (cc=='#') push_arg(delete,
+              ifs = xmprintf("%zu", source ? (size_t)sources.c
+                : var && var->array ? var->array->count
+                : var && !(var->flags&VAR_ARRAY_TYPES) ? (size_t)1 : 0));
+            else {
+              if (source) aa = sources;
+              else array_collect(var, &aa, cc=='!', delete);
+              cc = slice[1];
+              array_list = 1;
+            }
+          } else {
+            char *key = array_key(slice+1, end, var && (var->flags&VAR_DICT),
+              source ? sources.c-1 : array_max(var));
+
+            if (!key) goto fail;
+            var = findvar(ss, 0);
+            if (var) {
+              if (var->flags&VAR_ARRAY_TYPES) ifs = array_value(var, key);
+              else if (!strcmp(key, "0")) ifs = getvar(ss);
+            } else if (source) {
+              long long index = atoll(key);
+
+              if (index<sources.c) ifs = sources.v[index];
+            }
+            free(key);
+            if (cc=='#') push_arg(delete, ifs = xmprintf("%zu",
+              ifs ? strlen(ifs) : 0));
+            else if (cc=='!' && ifs) ifs = getvar(ifs);
+            if (ifs) push_arg(delete, ifs = xstrdup(ifs));
+            else if ((TT.options&OPT_u) && end[1]=='}') goto barf;
+          }
+          slice = end+1;
+        } else if (!jj) {
           // literal ${#} or ${!} wasn't a prefix
           if (strchr("#!", cc)) ifs = getvar_special(--ss, 1, &kk, delete);
           else ifs = (void *)1;  // unrecognized char ala ${~}
         } else if (ss[-1]=='{'); // not prefix, fall through
-        else if (cc == '#') {  // TODO ${#x[@]}
+        else if (cc == '#') {
           dd = !!strchr("@*", *ss);  // For ${#@} or ${#*} do normal ${#}
           if (!(ifs = getvar_special(ss-dd, jj, &kk, delete))) {
             if (TT.options&OPT_u) goto barf;
@@ -2273,7 +2620,7 @@ static int expand_arg_nobrace(struct sh_arg *arg, char *str, unsigned flags,
           }
           if (!dd) push_arg(delete, ifs = xmprintf("%zu", strlen(ifs)));
         // ${!@} ${!@Q} ${!x} ${!x@} ${!x@Q} ${!x#} ${!x[} ${!x[*]}
-        } else if (cc == '!') {  // TODO: ${var[@]} array
+        } else if (cc == '!') {
 
           // special case: normal varname followed by @} or *} = prefix list
           if (ss[jj] == '*' || (ss[jj] == '@' && !isalpha(ss[jj+1]))) {
@@ -2324,7 +2671,7 @@ barf:
       } else jj = 1;
 
       // Resolve unprefixed variables
-      if (strchr("{$", ss[-1])) {
+      if (!array_ref && strchr("{$", ss[-1])) {
         if (strchr("@*", cc)) aa = FIND_FF(arg)->arg;
         else {
           ifs = getvar_special(ss, jj, &jj, delete);
@@ -2337,6 +2684,33 @@ barf:
           } else if (ss[-1] != '{') ii += jj-1;
         }
       }
+    }
+
+    // Apply array slices before joining words so an empty slice stays empty.
+    if (array_list && *slice==':' && !strchr("-+?=", slice[1])) {
+      long long from = 0, count = aa.c;
+
+      s = slice+1;
+      if (!recalculate(&from, &s, 0)) goto barf;
+      if (*s==':') {
+        s++;
+        if (!recalculate(&count, &s, 0)) goto barf;
+      }
+      if (*s!='}' || count<0) goto barf;
+      if (from<0) from += aa.c;
+      if (from<0 || from>=aa.c) aa.c = 0;
+      else {
+        aa.v += from;
+        aa.c = count<aa.c-from ? count : aa.c-from;
+      }
+      slice = s;
+    }
+    if (array_list && !aa.c && cc=='@' && *slice=='}' && str[0]=='"'
+      && str[1]=='$' && (ss==str+3 || (ss==str+4 && str[3]=='!'))
+      && str[ii]=='"' && !str[ii+1]) {
+      qq = 0;
+      ii++;
+      continue;
     }
 
     // combine before/ifs/after sections & split words on $IFS in ifs
@@ -2822,8 +3196,15 @@ static char *expand_one_arg(char *new, unsigned flags)
   char *s = 0;
 
   // TODO: ${var:?error} here?
-  if (!expand_arg(&arg, new, flags|NO_PATH|NO_SPLIT, &del))
-    if (!(s = *arg.v) && (flags&(NO_IFS|NO_NULL))) s = "";
+  if (!expand_arg(&arg, new, flags|NO_PATH|NO_SPLIT, &del)) {
+    if (arg.c) {
+      // Some parameter expansions return borrowed variable storage.
+      if ((s = *arg.v)!=new) {
+        for (dd = del; dd && dd->arg!=s; dd = dd->next);
+        if (!dd) s = xstrdup(s);
+      }
+    } else if (flags&(NO_IFS|NO_NULL)) s = xstrdup("");
+  }
 
   // Free non-returned allocations.
   while (del) {
@@ -2835,6 +3216,189 @@ static char *expand_one_arg(char *new, unsigned flags)
   free(arg.v);
 
   return s;
+}
+
+// Evaluate a value in assignment context. The caller owns the result.
+static char *array_expand_value(char *s)
+{
+  char *value = expand_one_arg(s, NO_IFS|NO_NULL);
+
+  return value==s ? xstrdup(s) : value;
+}
+
+static int array_compound(struct sh_vars *work, char *s)
+{
+  int dict = !!(work->flags&VAR_DICT), indexed_key = -1, error = 0;
+  long long next = array_max(work);
+  char *pending_key = 0, *last;
+
+  for (;; s = last) {
+    char *word, *end, *eq, *key, *value;
+    struct sh_arg args = {0};
+    struct arg_list *delete = 0;
+    int i;
+
+    while (isspace(*s)) s++;
+    if (*s=='#') {
+      if (!(last = strchr(s, '\n'))) break;
+      continue;
+    }
+    if (*s==')' && !s[1]) break;
+    last = parse_word(s, 0);
+    if (!last || last==(void *)1 || last==s || strchr(";|&()<>\n", *s)) {
+      sherror_msg("invalid array assignment: %s", s);
+      error = 1;
+      break;
+    }
+    word = xstrndup(s, last-s);
+    eq = *word=='[' ? assignment_eq(word) : 0;
+    if (indexed_key<0) indexed_key = !!eq;
+
+    if (eq && (!dict || indexed_key)) {
+      end = eq-1-(eq[-1]=='+');
+      key = array_key(word+1, end, dict, array_max(work));
+      value = key ? array_expand_value(eq+1) : 0;
+      error = !key || !value || array_set(work, key, value, eq[-1]=='+');
+      if (!error && !dict) next = atoll(key);
+      free(value);
+      free(key);
+    } else if (dict && indexed_key) {
+      sherror_msg("%s: associative array assignment needs a key", word);
+      error = 1;
+    } else if (!(error = expand_arg(&args, word, 0, &delete))) {
+      for (i = 0; i<args.c && !error; i++) {
+        if (dict) {
+          if (!pending_key) pending_key = xstrdup(args.v[i]);
+          else {
+            error = array_set(work, pending_key, args.v[i], 0);
+            free(pending_key);
+            pending_key = 0;
+          }
+        } else if (next==LLONG_MAX) {
+          sherror_msg("array index overflow");
+          error = 1;
+        } else {
+          char number[24];
+
+          sprintf(number, "%lld", ++next);
+          error = array_set(work, number, args.v[i], 0);
+        }
+      }
+    }
+    free(args.v);
+    llist_traverse(delete, llist_free_arg);
+    free(word);
+    if (error) break;
+  }
+  if (pending_key && !error) error = array_set(work, pending_key, "", 0);
+  free(pending_key);
+
+  return error;
+}
+
+// Apply one raw array declaration/assignment. Compound values are prepared
+// before replacing the old elements, since expansion can read the same array.
+static struct sh_vars *array_assign(char *s, struct sh_fcall *ff, long type,
+  int raw)
+{
+  char *eq = assignment_eq(s), *name_end = varend(s), *key, *value;
+  struct sh_fcall *owner;
+  struct sh_vars *old = ff ? findvar_frame(s, name_end-s, ff)
+    : findvar(s, &owner), *var;
+  int append = eq && eq[-1]=='+';
+
+  if (!eq) return array_var(s, ff, type);
+  if (check_rovar(old)) return 0;
+  if (!type) type = old ? old->flags&VAR_ARRAY_TYPES : 0;
+  if (!type) type = VAR_ARRAY;
+  if (old && (old->flags&VAR_ARRAY_TYPES) && !(old->flags&type))
+    return array_var(s, ff, type); // diagnostic
+
+  if (eq[1]=='(' && *name_end!='[') {
+    struct sh_vars work = {.flags = type, .str = s,
+      .array = xzalloc(sizeof(*work.array))};
+
+    if (append && old && !(old->flags&VAR_WHITEOUT)) {
+      if (!(old->flags&VAR_ARRAY_TYPES))
+        array_set(&work, "0", varend(old->str)+1, 0);
+      else if (old->array) {
+        size_t i;
+
+        for (i = 0; i<old->array->count; i++) {
+          struct sh_array_entry *entry = old->array->entry+i;
+
+          array_set(&work, entry->key, entry->value, 0);
+        }
+      }
+    }
+    if (array_compound(&work, eq+2) || !(var = array_var(s, ff, type))) {
+      array_clear(&work);
+
+      return 0;
+    }
+    array_clear(var);
+    var->array = work.array;
+
+    return var;
+  }
+
+  key = *name_end=='['
+    ? array_key(name_end+1, eq-1-append, type==VAR_DICT, array_max(old))
+    : xstrdup("0");
+  value = key ? raw ? array_expand_value(eq+1) : xstrdup(eq+1) : 0;
+  var = value ? array_var(s, ff, type) : 0;
+  if (var && array_set(var, key, value, append)) var = 0;
+  free(value);
+  free(key);
+
+  return var;
+}
+
+static int array_assignment(char *s)
+{
+  char *eq = assignment_eq(s), *end = varend(s);
+
+  return eq && end!=s && (*end=='[' || eq[1]=='(');
+}
+
+static int shell_arg_is_raw(char *s)
+{
+  struct sh_arg *raw = TT.ff->pp->raw;
+  int i;
+
+  for (i = 0; i<raw->c; i++) if (raw->v[i]==s) return 1;
+
+  return 0;
+}
+
+static int declare_var(char *s, struct sh_fcall *ff, long flags)
+{
+  char *end = varend(s), *eq = assignment_eq(s);
+  long type = flags&VAR_ARRAY_TYPES;
+  struct sh_vars *var;
+
+  if (end==s || (*end && !eq)) {
+    sherror_msg("%s: invalid variable name", s);
+
+    return 1;
+  }
+  if (type || array_assignment(s)) {
+    var = array_assign(s, ff, type, eq && shell_arg_is_raw(s));
+  } else if (eq || ff) {
+    char *value = eq && shell_arg_is_raw(s) ? array_expand_value(s) : xstrdup(s);
+
+    var = value ? setvar_long(value, 1, ff) : 0;
+  } else {
+    // setvar_long only accepts a bare name when a target scope is supplied.
+    if (!(var = findvar(s, 0))) {
+      var = addvar(xmprintf("%s=", s), TT.ff->prev);
+      var->flags = VAR_WHITEOUT;
+    }
+  }
+  if (!var) return 1;
+  var->flags |= flags;
+
+  return 0;
 }
 
 // TODO |&
@@ -2876,7 +3440,10 @@ static int expand_redir(struct sh_process *pp, struct sh_arg *arg, int skip)
     sss = ss + anystrz(ss, redirectors);
     if (ss == sss) {
       // Nope: save/expand argument and loop
-      if (expand_arg(&pp->arg, s, 0, &pp->delete)) goto qfail;
+      if (pp->arg.c && varend(s)!=s && assignment_eq(s)
+        && (!strcmp(*pp->arg.v, "declare") || !strcmp(*pp->arg.v, "local")))
+        arg_add(&pp->arg, s);
+      else if (expand_arg(&pp->arg, s, 0, &pp->delete)) goto qfail;
       continue;
     } else if (j+1 >= arg->c) {
       // redirect needs one argument
@@ -3116,14 +3683,15 @@ static void sh_exec(char **argv)
   if (ss) {
     struct sh_vars **vv = visible_vars(1);
     struct sh_arg aa;
-    unsigned argc;
+    unsigned argc, i;
 
     // convert vars in-place and use original sh_arg alloc to add one more
     aa.v = environ = (void *)vv;
-    for (aa.c = 0; vv[aa.c]; aa.c++) {
-      if (*(pp = vv[aa.c]->str)=='_' && pp[1]=='=') sss = aa.v+aa.c;
-      vv[aa.c] = (void *)pp;
+    for (aa.c = i = 0; vv[i]; i++) if (!(vv[i]->flags&VAR_ARRAY_TYPES)) {
+      if (*(pp = vv[i]->str)=='_' && pp[1]=='=') sss = aa.v+aa.c;
+      vv[aa.c++] = (void *)pp;
     }
+    aa.v[aa.c] = 0;
     if (!sss) {
       arg_add(&aa, 0);
       sss = aa.v+aa.c-1;
@@ -3217,7 +3785,9 @@ static struct sh_process *run_command(int local)
   } else for (jj = 0; jj<prefix.c && !pp->exit; jj++) {
     struct sh_vars *vv;
 
-    if ((ss = expand_one_arg(s = prefix.v[jj], NO_IFS))) {
+    if (array_assignment(s = prefix.v[jj])) {
+      if (!array_assign(s, local ? TT.ff : 0, 0, 1)) pp->exit = 1;
+    } else if ((ss = expand_one_arg(s, NO_IFS))) {
       if (!local && ss==s) ss = xstrdup(ss);
       if ((vv = setvar_long(ss, ss!=s, local ? TT.ff : 0)))
         if (local) vv->flags |= VAR_EXPORT;
@@ -3848,6 +4418,7 @@ if (DEBUG) dprintf(2, "%d %p(%d) %s word=%.*s\n", getpid(), pl, pl ? pl->type : 
       // Attach a new sh_function instance to declaration's pipeline segment
       funky->refcount = 1;
       funky->name = *pl->arg->v;
+      funky->filename = xstrdup(current_source() ? : TT.argv0);
       *pl->arg->v = (void *)funky;
       pl->type = 'F'; // different cleanup
 
@@ -4664,7 +5235,7 @@ static void subshell_setup(void)
     TT.ff->name = "-c";
   } else if (TT.options&FLAG_s) TT.ff->source = stdin;
   else if (*toys.optargs) {
-    TT.argv0 = TT.ff->name = *toys.optargs;
+    TT.argv0 = TT.ff->name = TT.ff->filename = *toys.optargs;
     if (!(TT.ff->source = fpathopen(TT.argv0))) perror_exit_raw(TT.argv0);
   }
 
@@ -5152,7 +5723,39 @@ void unset_main(void)
   int ii;
 
   for (arg = toys.optargs; *arg; arg++) {
+    char *s = varend(*arg), *end = *s=='[' ? subscript_end(s) : 0;
+
     // unset variable
+    if (!FLAG(f) && end && !end[1] && s!=*arg) {
+      struct sh_vars *var = findvar(*arg, 0);
+      int found, dict = var && (var->flags&VAR_DICT);
+      char *key;
+
+      if (!var) continue;
+      if (check_rovar(var) || !(key = array_key(s+1, end, dict, array_max(var)))) {
+        toys.exitval = 1;
+        continue;
+      }
+      var = findvar(*arg, 0);
+      if (var && (var->flags&VAR_ARRAY_TYPES)) {
+        struct sh_array *array = var->array;
+        size_t slot = array_slot(array, dict, key, dict ? 0 : atoll(key), &found);
+
+        if (found) {
+          free(array->entry[slot].key);
+          free(array->entry[slot].value);
+          memmove(array->entry+slot, array->entry+slot+1,
+            (--array->count-slot)*sizeof(*array->entry));
+        }
+      } else if (var && !strcmp(key, "0")) {
+        char *name = xstrndup(*arg, s-*arg);
+
+        unsetvar(name);
+        free(name);
+      }
+      free(key);
+      continue;
+    }
     if (!FLAG(f) && unsetvar(*arg)) continue;
     // unset function TODO binary search
     for (ii = 0; ii<TT.funcslen; ii++)
@@ -5207,8 +5810,14 @@ void declare_main(void)
 {
   unsigned uu, fl = toys.optflags&(FLAG(p)-1);
   char *ss, **arg;
+  struct sh_fcall *ff = TT.ff;
+
+  if (FLAG(g)) ff = TT.ff->prev;
+  else {
+    while (ff!=TT.ff->prev && !ff->function) ff = ff->next;
+    if (!ff->function) ff = 0;
+  }
 // TODO: need a show_vars() to collate all the visible_vars() loop output
-// TODO: -g support including -gp
 // TODO: dump everything key=value and functions too
 // TODO: declare +r should error out: can't remove readonly
   if (!toys.optc) {
@@ -5221,21 +5830,16 @@ void declare_main(void)
     }
     free(vv);
   } else if (FLAG(p)) for (arg = toys.optargs; *arg; arg++) {
-    struct sh_vars *vv = *varend(ss = *arg) ? 0 : findvar(ss, 0);
+    struct sh_vars *vv = *varend(ss = *arg) ? 0 : FLAG(g)
+      ? findvar_frame(ss, strlen(ss), TT.ff->prev) : findvar(ss, 0);
 
     if (!vv) error_msg("%s: not found", ss);
     else {
       xputs(ss = declarep(vv));
       free(ss);
     }
-  } else for (arg = toys.optargs; *arg; arg++) {
-    ss = varend(*arg);
-    if (ss == *arg || (*ss && ss[*ss=='+'] != '=')) {
-      error_msg("bad %s", *arg);
-      continue;
-    }
-    set_varflags(*arg, toys.optflags<<1); // TODO +x unset
-  }
+  } else for (arg = toys.optargs; *arg; arg++)
+    toys.exitval |= declare_var(*arg, ff, fl<<1); // TODO +x unset
 }
 
 void eval_main(void)
@@ -5317,8 +5921,8 @@ void jobs_main(void)
 void local_main(void)
 {
   struct sh_fcall *ff;
-  struct sh_vars *var;
   char **arg;
+  long flags = FLAG(A) ? VAR_DICT : FLAG(a) ? VAR_ARRAY : 0;
 
   // find local variable context
   for (ff = TT.ff;; ff = ff->next) {
@@ -5326,23 +5930,22 @@ void local_main(void)
     if (ff->function) break;
   }
 
-  // list existing vars (todo:
+  // list existing vars
   if (!toys.optc) {
-    for (var = ff->vars; var; var++) xputs(var->str); // TODO escape
+    long i;
+
+    for (i = 0; i<ff->varslen; i++) if (!(ff->vars[i].flags&VAR_WHITEOUT)) {
+      char *s = declarep(ff->vars+i);
+
+      xputs(s);
+      free(s);
+    }
     return;
   }
 
   // set/move variables
-  for (arg = toys.optargs; *arg; arg++) {
-    if (!(var = setvar_long(*arg, 0, ff))) continue;
-    if (var->flags&VAR_NOFREE) {
-      var->str = xstrdup(var->str);
-      var->flags &= ~VAR_NOFREE;
-    }
-
-    // TODO accept declare options to set more flags
-    // TODO, integer, uppercase take effect. Setvar?
-  }
+  for (arg = toys.optargs; *arg; arg++)
+    toys.exitval |= declare_var(*arg, ff, flags);
 }
 
 void return_main(void)
@@ -5387,7 +5990,7 @@ void source_main(void)
 
   // lifetime of optargs handled by TT.ff->pp
   TT.ff->_ = toys.optargs[toys.optc-1];
-  TT.ff->name = *toys.optargs;
+  TT.ff->name = TT.ff->filename = *toys.optargs;
   TT.ff->arg.v = toys.optargs;
   TT.ff->shift = 1; // $0 is shell name, not source file name
   for (ii = 0; toys.argv[ii]; ii++);
