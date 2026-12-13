@@ -1,4 +1,21 @@
-Toybox: all-in-one Linux command line.
+# box
+
+Box is the set-theoretic intersection of `{busy,toy}box`. A relaxed but
+useful box. The Hebrew word for Noah's ark in Genesis 6:14 is *tevah*
+(תֵּבָה), a box or chest.
+
+Box is a Toybox fork from New World Shell for [ix](https://new-human-shell.org/ix/).
+Build it from source and try the shell:
+
+    make defconfig
+    make
+    ./box sh
+
+The interactive prompt supports cursor editing and session history. Press
+Ctrl-L to clear the screen and redraw the line you're editing.
+
+[Toybox](https://codeberg.org/landley/toybox) is the upstream project. The
+rest of this README documents the upstream build and command conventions.
 
 --- Getting started
 

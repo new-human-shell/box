@@ -79,7 +79,7 @@ USE_SH(OLDTOY(-bash, sh, 0))
 
 config SH
   bool "sh (toysh)"
-  default n
+  default y
   help
     usage: sh [-c command] [script]
 
@@ -489,7 +489,7 @@ GLOBALS(
   } *ff;
 
   // job list, command line for $*, scratch space for do_wildcard_files()
-  struct sh_arg jobs, *wcdeck;
+  struct sh_arg jobs, *wcdeck, edit_history;
 )
 
 // Return length of string found in concatenated list of null terminated
@@ -4017,8 +4017,10 @@ static int wait_pipeline(struct sh_process *pp)
   return rc;
 }
 
+#include "sh-edit.h"
+
 // returns NULL for EOF or error, else null terminated string.
-static char *get_next_line(FILE *fp, int prompt)
+static char *get_next_line(FILE *fp, int prompt, int *interrupted)
 {
   char *new;
   int len, cc;
@@ -4029,15 +4031,18 @@ static char *get_next_line(FILE *fp, int prompt)
     char ps[16];
 
     sprintf(ps, "PS%d", prompt);
+    if (interrupted && !(TT.options&FLAG_noediting)
+        && sh_read_line(getvar(ps), &new, interrupted)) {
+      if (new) ++TT.ff->lineno;
+      return new;
+    }
     do_prompt(getvar(ps));
   }
 
 // TODO what should ctrl-C do? (also in "select")
-// TODO line editing/history, should set $COLUMNS $LINES and sigwinch update
 //  TODO: after first EINTR returns closed?
 // TODO: ctrl-z during script read having already read partial line,
 // SIGSTOP and SIGTSTP need SA_RESTART, but child proc should stop
-// TODO if (!isspace(*new)) add_to_history(line);
 // TODO: embedded nul bytes need signaling for the "tried to run binary" test.
 
   for (new = 0, len = 0;;) {
@@ -4363,7 +4368,7 @@ do_then:
           blk->run = blk->run && toys.exitval;
           toys.exitval = 0;
         } else if (!strcmp(ss, "select")) {
-          if (!(ss = get_next_line(stdin, 3))) {
+          if (!(ss = get_next_line(stdin, 3, 0))) {
             TT.ff->pl = pop_block();
             printf("\n");
           } else {
@@ -4722,15 +4727,23 @@ if (DEBUG) { dprintf(2, "%d main", getpid()); for (unsigned uu = 0; toys.argv[uu
   for (;;) {
     // if this fcall has source but not dlist_terminate()d pl, get line & parse
     if (TT.ff->source && (!TT.ff->pl || TT.ff->pl->prev)) {
-      more = parse_line(new = get_next_line(TT.ff->source, more+1), &expect);
-      if (more==1) {
-        if (new) continue;
-        syntax_err("unexpected end of file");
-      }
-      // at EOF or error, close source and signal run_lines to pop fcall
-      if (!new && TT.ff->source) {
-        fclose(TT.ff->source);
-        TT.ff->source = 0;
+      int interrupted = 0;
+
+      new = get_next_line(TT.ff->source, more+1, &interrupted);
+      if (interrupted) {
+        toys.exitval = 128+SIGINT;
+        more = 2;
+      } else {
+        more = parse_line(new, &expect);
+        if (more==1) {
+          if (new) continue;
+          syntax_err("unexpected end of file");
+        }
+        // at EOF or error, close source and signal run_lines to pop fcall
+        if (!new && TT.ff->source) {
+          fclose(TT.ff->source);
+          TT.ff->source = 0;
+        }
       }
     }
 

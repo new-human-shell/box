@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bash
 
 # usage: PREFIX=/target/path scripts/install.sh [--options]
 

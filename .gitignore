@@ -7,4 +7,5 @@ syntax: glob
 /kconfig/conf
 /kconfig/*.c
 /toybox
+/box
 /toybox_unstripped

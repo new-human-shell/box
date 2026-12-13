@@ -10,11 +10,14 @@
 
 export CROSS_COMPILE CFLAGS OPTIMIZE LDOPTIMIZE CC HOSTCC V STRIP ASAN
 
-all: toybox
+all: box
+
+box: toybox
+	ln -sf toybox $@
 
 export KCONFIG_CONFIG ?= .config
 
-toybox generated/unstripped/toybox: $(KCONFIG_CONFIG) *.[ch] lib/*.[ch] toys/*/*.c scripts/*.sh
+toybox generated/unstripped/toybox: $(KCONFIG_CONFIG) *.[ch] lib/*.[ch] toys/*/*.c $(wildcard toys/*/*.h) scripts/*.sh
 	scripts/make.sh
 
 .PHONY: clean distclean baseline bloatcheck install install_flat \
@@ -91,7 +94,7 @@ root_clean:
 
 clean::
 	@chmod -fR 700 generated 2>/dev/null || true
-	@rm -rf toybox generated change install .singleconfig*
+	@rm -rf box toybox generated change install .singleconfig*
 	@rm -rf prereq prereq.mini toybox-prereq
 	@echo cleaned
 

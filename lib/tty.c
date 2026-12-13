@@ -151,6 +151,8 @@ struct scan_key_list {
 } static const scan_key_list[] = {
   {KEY_UP, "\e[A"}, {KEY_DOWN, "\e[B"},
   {KEY_RIGHT, "\e[C"}, {KEY_LEFT, "\e[D"},
+  {KEY_UP, "\eOA"}, {KEY_DOWN, "\eOB"},
+  {KEY_RIGHT, "\eOC"}, {KEY_LEFT, "\eOD"},
 
   {KEY_UP|KEY_SHIFT, "\e[1;2A"}, {KEY_DOWN|KEY_SHIFT, "\e[1;2B"},
   {KEY_RIGHT|KEY_SHIFT, "\e[1;2C"}, {KEY_LEFT|KEY_SHIFT, "\e[1;2D"},

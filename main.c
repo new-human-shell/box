@@ -34,7 +34,8 @@ struct toy_list *toy_find(char *name)
   if (!CFG_TOYBOX || strchr(name, '/')) return 0;
 
   // Multiplexer name works as prefix, else skip first entry (it's out of order)
-  if (!toys.which && strstart(&name, toy_list->name)) return toy_list;
+  if (!toys.which && (!strcmp(name, "box") || strstart(&name, toy_list->name)))
+    return toy_list;
   bottom = 1;
 
   // Binary search to find this command.
@@ -110,9 +111,9 @@ void show_help(int flags)
       ZHELP_LEN);
 
   if (flags&HELP_HEADER)
-    printf("Toybox %s"USE_TOYBOX(" multicall binary")"%s\n\n",
-      toybox_version, (CFG_TOYBOX && i) ? " (see toybox --help)"
-      : " (see https://landley.net/toybox)");
+    printf("Box %s"USE_TOYBOX(" multicall binary")"%s\n\n",
+      toybox_version, (CFG_TOYBOX && i) ? " (see box --help)"
+      : " (see https://github.com/new-human-shell/box)");
 
   for (;;) {
     for (s = help_data; i--; s += strlen(s)+1);
@@ -191,7 +192,7 @@ void check_help(char **arg)
     *toybuf = 0;
     if (flags&TOYFLAG_AUTOCONF)
       sprintf(toybuf, " (is not GNU %s 9.0)", toys.which->name);
-    xprintf("toybox %s%s\n", toybox_version, toybuf);
+    xprintf("box %s%s\n", toybox_version, toybuf);
     xexit();
   }
 }
