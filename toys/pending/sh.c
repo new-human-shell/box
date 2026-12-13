@@ -2498,6 +2498,17 @@ static char *array_key(char *start, char *end, int dict, long long max)
   return 0;
 }
 
+static char *array_parameter_word(char *start, char *end,
+  struct arg_list **delete)
+{
+  char *word = push_arg(delete, xstrndup(start, end-start));
+  char *value = expand_one_arg(word, NO_IFS|NO_NULL);
+
+  if (value && value!=word) push_arg(delete, value);
+
+  return value;
+}
+
 // expand str appending to arg using above flag defines, add mallocs to delete
 // if ant not null, save wildcard deck there instead of expanding vs filesystem
 // If measure stop at *measure and return input bytes consumed in *measure
@@ -2541,6 +2552,8 @@ static int expand_arg_nobrace(struct sh_arg *arg, char *str, unsigned flags,
   for (; (cc = str[ii++]); str!=new && (new[oo] = 0)) {
     struct sh_arg aa = {0};
     int nosplit = 0, array_ref = 0, array_list = 0;
+    char *element_key = 0, *array_name = 0;
+    long long *indices = 0;
 
     if (measure && cc==*measure) break;
 
@@ -2671,6 +2684,12 @@ static int expand_arg_nobrace(struct sh_arg *arg, char *str, unsigned flags,
             else {
               if (source) aa = sources;
               else array_collect(var, &aa, cc=='!', delete);
+              if (aa.c && var && var->array && (var->flags&VAR_ARRAY)
+                && end[1]==':') {
+                indices = push_arg(delete, xmalloc(aa.c*sizeof(*indices)));
+                for (kk = 0; kk<aa.c; kk++)
+                  indices[kk] = var->array->entry[kk].index;
+              }
               cc = slice[1];
               array_list = 1;
             }
@@ -2688,7 +2707,8 @@ static int expand_arg_nobrace(struct sh_arg *arg, char *str, unsigned flags,
 
               if (index<sources.c) ifs = sources.v[index];
             }
-            free(key);
+            array_name = ss;
+            element_key = push_arg(delete, key);
             if (cc=='#') push_arg(delete, ifs = xmprintf("%zu",
               ifs ? strlen(ifs) : 0));
             else if (cc=='!' && ifs) ifs = getvar(ifs);
@@ -2786,7 +2806,14 @@ barf:
         if (!recalculate(&count, &s, 0)) goto barf;
       }
       if (*s!='}' || count<0) goto barf;
-      if (from<0) from += aa.c;
+      if (from<0) {
+        if (indices) from += indices[aa.c-1], from++;
+        else from += aa.c;
+      }
+      if (indices && from>=0) {
+        for (dd = 0; dd<aa.c && indices[dd]<from; dd++);
+        from = dd;
+      }
       if (from<0 || from>=aa.c) aa.c = 0;
       else {
         aa.v += from;
@@ -2830,15 +2857,27 @@ barf:
         dd = slice[xx = (*slice == ':')];
         if (!ifs || (xx && !*ifs)) {
           if (strchr("-?=", dd)) { // - use default = assign default ? error
-            push_arg(delete, ifs = slashcopy(slice+xx+1, "}", 0));
-            if (dd == '?' || (dd == '=' &&
-              !(setvar(s = xmprintf("%.*s=%s", (int)(slice-ss), ss, ifs)))))
-                goto barf; // TODO ? exits past "source" boundary
+            if (array_ref)
+              ifs = array_parameter_word(slice+xx+1, str+ii-1, delete);
+            else push_arg(delete, ifs = slashcopy(slice+xx+1, "}", 0));
+            if (!ifs || dd=='?') goto barf; // TODO ? exits past "source" boundary
+            if (dd=='=') {
+              if (array_ref) {
+                struct sh_vars *var = element_key
+                  ? array_var(array_name, 0, 0) : 0;
+
+                if (!var || array_set(var, element_key, ifs, 0)) goto fail;
+              } else if (!(setvar(xmprintf("%.*s=%s", (int)(slice-ss), ss, ifs))))
+                goto barf;
+            }
           }
         } else if (dd == '-'); // NOP when ifs not empty
         // use alternate value
-        else if (dd == '+')
-          push_arg(delete, ifs = slashcopy(slice+xx+1, "}", 0));
+        else if (dd == '+') {
+          if (array_ref)
+            ifs = array_parameter_word(slice+xx+1, str+ii-1, delete);
+          else push_arg(delete, ifs = slashcopy(slice+xx+1, "}", 0));
+        }
         else if (xx) { // ${x::}
           long long la = 0, lb = LLONG_MAX, lc = 1;
 
@@ -5977,6 +6016,21 @@ void unset_main(void)
       char *key;
 
       if (!var) continue;
+      if (!dict && end==s+2 && strchr("@*", s[1])) {
+        if (check_rovar(var)) toys.exitval = 1;
+        else if (var->flags&VAR_ARRAY) {
+          if (var->array) {
+            array_clear(var);
+            var->array = xzalloc(sizeof(*var->array));
+          }
+        } else {
+          char *name = xstrndup(*arg, s-*arg);
+
+          unsetvar(name);
+          free(name);
+        }
+        continue;
+      }
       if (check_rovar(var) || !(key = array_key(s+1, end, dict, array_max(var)))) {
         toys.exitval = 1;
         continue;

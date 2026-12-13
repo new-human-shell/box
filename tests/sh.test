@@ -1007,6 +1007,14 @@ tst 'array expansions split only between elements and pass no empty arguments' \
 tst 'compound append supports command substitution and preserves old entries' \
   'a=(original); a+=( $(printf "one two") ); printf "%s\n" "${a[@]}"' \
   'original\none\ntwo\n'
+tst 'sparse array slices start at an index and unset removes all elements' \
+  'a=([3]=three [8]=eight); printf "%s\n" "${a[@]:2:2}" "${a[@]: -1}"
+   unset "a[@]"; printf "%s\n" "${#a[@]}"' \
+  'three\neight\neight\n0\n'
+tst 'array parameter defaults expand the word before assignment' \
+  'declare -A a; k="a key"; v="a value"
+   echo "${a[$k]:=$v}" "${a[$k]:+set}" "${a[$k]}"' \
+  'a value set a value\n'
 
 $BROKEN shxpect 'declare -r' I$'declare -r abc=123\n' E"$P" I$'declare +r abc\n' \
   RE$'abc.*readonly' I$'echo $?\n' O$'1\n'
