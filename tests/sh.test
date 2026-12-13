@@ -1081,6 +1081,11 @@ tst 'read loop consumes redirected process substitution without a subshell' \
   'while IFS= read -r line; do last=$line; done < <(printf "a\nb c\n")
    printf "<%s>\n" "$last"' \
   '<b c>\n'
+tst 'arithmetic for expands parameters again for each iteration' \
+  'word=abcd; for ((i=0; i < ${#word}; i++)); do
+     printf "%s" "${word:i:1}"
+     word=${word%?}
+   done; echo' 'ab\n'
 
 $BROKEN shxpect 'declare -r' I$'declare -r abc=123\n' E"$P" I$'declare +r abc\n' \
   RE$'abc.*readonly' I$'echo $?\n' O$'1\n'

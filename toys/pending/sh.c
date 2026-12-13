@@ -3388,6 +3388,24 @@ static char *expand_one_arg(char *new, unsigned flags)
   return s;
 }
 
+// Evaluate one arithmetic for clause at the point where the loop uses it.
+static int for_arithmetic(char *raw, long long *value, int empty)
+{
+  char *expanded = expand_one_arg(raw, NO_BRACE|NO_TILDE|NO_NULL), *cursor;
+  int error = 0;
+
+  if (!expanded) return 1;
+  cursor = expanded;
+  if (!**nospace(&cursor)) *value = empty;
+  else if (!recalculate(value, &cursor, 0) || *cursor) {
+    sherror_msg("bad math: %s @ %ld", expanded, (long)(cursor-expanded));
+    error = 1;
+  }
+  if (expanded!=raw) free(expanded);
+
+  return error;
+}
+
 // Evaluate a value in assignment context. The caller owns the result.
 static char *array_expand_value(char *s)
 {
@@ -5240,10 +5258,9 @@ if (DEBUG) dprintf(2, "%d s=%s ss=%s ctl=%s type=%d pl=%p ff=%p\n", getpid(), (T
               syntax_err(ss);
               break;
             }
-            in = out = *TT.ff->blk->farg.v;
-            if (!recalculate(&ll, &in, 0) || *in) {
-              sherror_msg("bad math: %s @ %ld", in, (long)(in-out));
-              break;
+            if (for_arithmetic(*TT.ff->blk->farg.v, &ll, 0)) {
+              TT.ff->pl = pop_block();
+              toys.exitval = 1;
             }
 
           // in LIST
@@ -5350,7 +5367,6 @@ do_then:
           }
         } else if (blk->loop >= blk->farg.c) TT.ff->pl = pop_block();
         else if (!strncmp(blk->fvar, "((", 2)) {
-          char *aa, *bb;
           long long ll;
 
           for (i = 2; i; i--) {
@@ -5358,9 +5374,9 @@ do_then:
               TT.ff->blk->loop++;
               i--;
             }
-            aa = bb = TT.ff->blk->farg.v[i];
-            if (!recalculate(&ll, &aa, 0) || *aa) {
-              sherror_msg("bad math: %s @ %ld", aa, (long)(aa-bb));
+            if (for_arithmetic(blk->farg.v[i], &ll, i==1)) {
+              TT.ff->pl = pop_block();
+              toys.exitval = 1;
               break;
             }
             if (i==1 && !ll) TT.ff->pl = pop_block();
