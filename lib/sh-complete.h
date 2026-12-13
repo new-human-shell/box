@@ -695,6 +695,8 @@ static int completion_generate(struct sh_arg *matches, struct comp_rules *rules,
   for (i = 0; i<ARRAY_LEN(completion_actions); i++)
     if (rules->actions&(1U<<i))
       completion_action(matches, i, typed, interactive);
+  if (rules->actions&((1U<<C_DIRECTORY)|(1U<<C_FILE)|(1U<<C_COMMAND)))
+    rules->options |= C_FILENAMES;
 
   if (rules->value[C_GLOB]) {
     if (!glob(rules->value[C_GLOB], 0, 0, &paths))
@@ -713,10 +715,14 @@ static int completion_generate(struct sh_arg *matches, struct comp_rules *rules,
   completion_filter(matches, rules, typed);
 
   if ((rules->options&C_PLUSDIRS) ||
-      (!matches->c && (rules->options&C_DIRNAMES)))
+      (!matches->c && (rules->options&C_DIRNAMES))) {
     completion_action(matches, C_DIRECTORY, typed, interactive);
-  if (!matches->c && rules->options&(C_BASHDEFAULT|C_DEFAULT))
+    rules->options |= C_FILENAMES;
+  }
+  if (!matches->c && rules->options&(C_BASHDEFAULT|C_DEFAULT)) {
     completion_action(matches, C_FILE, typed, interactive);
+    rules->options |= C_FILENAMES;
+  }
 
   if (interactive && (rules->options&C_FILENAMES)) {
     struct stat st;
@@ -850,11 +856,12 @@ static struct sh_arg sh_complete(char *line, size_t cursor, size_t *start,
   struct sh_compspec *spec;
   struct comp_rules rules;
   struct sh_arg matches = {0};
-  int status = toys.exitval, attempt, rc;
+  int status = toys.exitval, attempt, rc, specified;
 
   completion_input(&input, start);
   for (attempt = 0; attempt<2; attempt++) {
     spec = completion_spec_for(&input);
+    specified = !!spec;
     if (spec) rules = completion_copy_rules(&spec->rules);
     else {
       rules = (struct comp_rules){0};
@@ -864,7 +871,9 @@ static struct sh_arg sh_complete(char *line, size_t cursor, size_t *start,
     rc = completion_generate(&matches, &rules, &input);
     *flags = 0;
     if (rules.options&C_NOSPACE) *flags |= SH_COMPLETE_NOSPACE;
-    if (rules.options&C_NOQUOTE) *flags |= SH_COMPLETE_NOQUOTE;
+    if ((rules.options&C_NOQUOTE) ||
+        (specified && !(rules.options&C_FILENAMES)))
+      *flags |= SH_COMPLETE_NOQUOTE;
     completion_free_rules(&rules);
     if (rc!=124 || attempt) break;
     completion_free_args(&matches);

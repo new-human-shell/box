@@ -5663,6 +5663,8 @@ static void subshell_setup(void)
     sprintf(buf, "%u", atoi(ss)+1);
     setvarval("SHLVL", buf)->flags |= VAR_EXPORT;
   }
+  if (!getvar("COMP_WORDBREAKS"))
+    initvar("COMP_WORDBREAKS", (char *)completion_breaks);
   if (dashi() && !getvar("PS1")) setvarval("PS1", "$ "); // "\\s-\\v$ "
   // TODO Set up signal handlers and grab control of this tty.
   // ^C SIGINT ^\ SIGQUIT ^Z SIGTSTP SIGTTIN SIGTTOU SIGCHLD
@@ -5725,7 +5727,8 @@ static void run_script_until(struct sh_fcall *stop)
     if (!more) run_lines_until(stop);
     if (!TT.ff || TT.ff==stop) break;
     more = 0;
-    llist_traverse(TT.ff->pl, free_pipeline);
+    // Function bodies belong to the registered function, including on error.
+    if (!TT.ff->function) llist_traverse(TT.ff->pl, free_pipeline);
     TT.ff->pl = 0;
     llist_traverse(expect, free);
     expect = 0;
