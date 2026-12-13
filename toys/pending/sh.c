@@ -1157,7 +1157,7 @@ static int getutf8(char *s, int len, int *cc)
 {
   unsigned wc;
 
-  if (len<0) wc = len = 0;
+  if (len<=0) wc = len = 0;
   else if (1>(len = utf8towc(&wc, s, len))) wc = *s, len = 1;
   if (cc) *cc = wc;
 
@@ -2531,6 +2531,9 @@ static char *array_parameter_word(char *start, char *end,
   return value;
 }
 
+static char *expand_trim_pattern(char *start, char *end, struct sh_arg *wild,
+  struct arg_list **delete);
+
 // expand str appending to arg using above flag defines, add mallocs to delete
 // if ant not null, save wildcard deck there instead of expanding vs filesystem
 // If measure stop at *measure and return input bytes consumed in *measure
@@ -2952,7 +2955,9 @@ barf:
           struct sh_arg wild = {0};
           char buf[8];
 
-          s = slashcopy(slice+(xx = slice[1]==*slice)+1, "}", &wild);
+          xx = slice[1]==*slice;
+          s = expand_trim_pattern(slice+xx+1, str+ii-1, &wild, delete);
+          if (!s) goto fail;
 
           // ${x^pat} ${x^^pat} uppercase ${x,} ${x,,} lowercase (no pat = ?)
           if (strchr("^,", *slice)) {
@@ -2997,7 +3002,6 @@ barf:
               else push_arg(delete, ifs = xstrndup(ifs, yy));
             }
           }
-          free(s);
           free(wild.v);
 
         // ${x/pat/sub} substitute ${x//pat/sub} global ${x/#pat/sub} begin
@@ -3165,6 +3169,28 @@ fail:
   if (measure) *measure = --ii;
 
   return !!arg;
+}
+
+static char *expand_trim_pattern(char *start, char *end, struct sh_arg *wild,
+  struct arg_list **delete)
+{
+  struct sh_arg expanded = {0}, quoted = {0};
+  char *raw = push_arg(delete, xstrndup(start, end-start)), *pattern = 0;
+  long at, mark = 0;
+
+  if (!expand_arg_nobrace(&expanded, raw, NO_SPLIT|NO_PATH|SH_PATTERN,
+                          delete, &quoted, 0)) {
+    pattern = expanded.c ? *expanded.v : "";
+    for (at = 0; pattern[at]; at++) {
+      if (mark<quoted.c && (long)quoted.v[mark]==at) mark++;
+      else collect_wildcards(pattern, at, wild);
+    }
+    collect_wildcards("", 0, wild);
+  }
+  free(expanded.v);
+  free(quoted.v);
+
+  return pattern;
 }
 
 struct sh_brace {

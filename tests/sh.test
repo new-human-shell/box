@@ -301,6 +301,10 @@ tst "bracket+tilde" "echo {~,~root}/pwd" "$HOME/pwd $EXPECT/pwd\n"
 # Slices
 
 tst '${x#prefix}' 'x=abcde; echo ${x#abc}' 'de\n'
+tst '${x#"$prefix"} expands the quoted pattern' \
+  'root="a[ ]"; item="a[ ]/src/user/project"; echo "${item#"$root"/src/}"' \
+  'user/project\n'
+tst '${x%?} removes one character' 'x=abc; echo "${x%?}"' 'ab\n'
 tst '${x#short} ${x##long}' 'x=banana; echo ${x#b*n} ${x##b*n}' 'ana a\n'
 toyonly tst '${x#utf8}' 'x=aそcde; echo ${x##a?c}' 'de\n'
 tst '${x%y}' 'x=potato; echo ${x%t*o} ${x%%t*o}' 'pota po\n'
