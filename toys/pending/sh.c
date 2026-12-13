@@ -48,6 +48,9 @@ USE_SH(NEWTOY(alias, "p", TOYFLAG_NOFORK))
 USE_SH(NEWTOY(break, ">1", TOYFLAG_NOFORK))
 USE_SH(NEWTOY(cd, ">1LP[-LP]", TOYFLAG_NOFORK))
 USE_SH(NEWTOY(command, "^pVv", TOYFLAG_NOFORK))
+USE_SH(NEWTOY(compgen, 0, TOYFLAG_NOFORK))
+USE_SH(NEWTOY(complete, 0, TOYFLAG_NOFORK))
+USE_SH(NEWTOY(compopt, 0, TOYFLAG_NOFORK))
 USE_SH(NEWTOY(continue, ">1", TOYFLAG_NOFORK))
 USE_SH(NEWTOY(declare, "gpAailunxr[!aA]", TOYFLAG_NOFORK))
  // TODO tpgfF
@@ -190,6 +193,35 @@ config COMMAND
     -p	Use default path (_PATH_DEFPATH from libc) instead of $PATH
     -v	Show location of $COMMAND (abspath to exe, alias=, or function name)
     -V	Same output as "type"
+
+config COMPGEN
+  bool
+  default n
+  depends on SH
+  help
+    usage: compgen [OPTIONS] [WORD]
+
+    Generate completion candidates for WORD.
+
+config COMPLETE
+  bool
+  default n
+  depends on SH
+  help
+    usage: complete [OPTIONS] [COMMAND...]
+
+    Set a command's completion function (-F), word list (-W), or action (-A).
+    Print specs with -p, remove them with -r, and set fallback with -D.
+
+config COMPOPT
+  bool
+  default n
+  depends on SH
+  help
+    usage: compopt [-o|+o OPTION] [COMMAND...]
+
+    Set or clear an option for a completion specification.
+    During completion, omit COMMAND to modify the active options.
 
 config CONTINUE
   bool
@@ -449,6 +481,8 @@ GLOBALS(
   } **functions;
   long funcslen;
   struct sh_arg alias;
+  struct sh_compspec *completions;
+  unsigned *completion_options;
 
   // runtime function call stack. TT.ff is current function, returns to ->next
   struct sh_fcall {
@@ -544,6 +578,8 @@ static void debug_show_fds(char *who)
 
 // functions contain pipelines contain functions: prototype because loop
 static void free_pipeline(void *pipeline);
+static struct sh_arg sh_complete(char *line, size_t cursor, size_t *start,
+  int *nospace, int *list);
 // recalculate can get/set variables, setvar calls recalculate for -i
 static struct sh_vars *setvar(char *str);
 
@@ -4663,7 +4699,7 @@ if (DEBUG) dprintf(2, "%d get_next_line=%s\n", getpid(), new ? : "(null)");
 // run a parsed shell function. Handle flow control blocks and characters,
 // setup pipes and block redirection, break/continue, call builtins, functions,
 // vfork/exec external commands. Return when out of input.
-static void run_lines(void)
+static void run_lines_until(struct sh_fcall *stop)
 {
   char *ctl, *s, *ss, **vv;
   struct sh_process *pplist = 0; // processes piping into current level
@@ -4693,7 +4729,7 @@ static void run_lines(void)
       i = TT.ff->signal;
       end_fcall();
 // TODO can we move advance logic to start of loop to avoid straddle?
-      if (!TT.ff || !TT.ff->pl) break;
+      if (!TT.ff || TT.ff==stop || !TT.ff->pl) break;
 // TODO returning from signal handler should NOT retry intrerrupted comand!
       // if returning from signal handler, retry interrupted command
       if (!i) goto advance;
@@ -5018,7 +5054,7 @@ do_then:
       } else toys.exitval = wait_pipeline(pplist);
       pplist = 0;
     }
-    if (!TT.ff || !TT.ff->pl) break;
+    if (!TT.ff || TT.ff==stop || !TT.ff->pl) break;
 advance:
     // for && and || skip pipeline segment(s) based on return code
     if (!TT.ff->pl->type || TT.ff->pl->type == 3) {
@@ -5036,6 +5072,8 @@ advance:
 
   if (TT.ff) unredirect(&TT.ff->blk->urd);
 }
+
+#include "lib/sh-complete.h"
 
 // Modify existing variable, adding/removing flags and/or changing value
 // for = or += str. Creates whiteout at ff if adding flags without assignment
@@ -5320,7 +5358,7 @@ if (DEBUG) { dprintf(2, "%d main", getpid()); for (unsigned uu = 0; toys.argv[uu
 
     // TODO: source <(echo 'echo hello\') vs source <(echo -n 'echo hello\')
     // prints "hello" vs "hello\"
-    if (!more) run_lines();
+    if (!more) run_lines_until(0);
     if (!TT.ff) break;
     more = 0;
     llist_traverse(TT.ff->pl, free_pipeline);
