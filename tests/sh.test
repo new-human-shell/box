@@ -110,6 +110,8 @@ tst 'arithmetic for with different length clauses' \
 tst 'if skips later branches after a match' \
   'if true; then echo choice; false; elif true; then echo wrong; else echo wrong; fi; echo "$?"' \
   'choice\n1\n'
+tst 'shift reduces the positional argument count' \
+  'f() { shift; echo "$#:$1"; shift; echo "$#"; }; f one two' '1:two\n0\n'
 
 tst 'compgen word list, filter, and affixes' \
   'compgen -W "red green gray" -X gray -P "--color=" -S ":" -- gr' \

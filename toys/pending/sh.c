@@ -2036,7 +2036,7 @@ static char *getvar_special(char *str, int len, int *used, struct arg_list **del
   else if (cc == '#' || isdigit(cc)) {
     struct sh_fcall *ff = FIND_FF(arg);
 
-    if (cc=='#') s = xmprintf("%d", ff->arg.c);
+    if (cc=='#') s = xmprintf("%ld", ff->arg.c-ff->shift);
     else if (cc=='0') return TT.argv0;
     else {
       for (*used = uu = 0; *used<len && isdigit(str[*used]); ++*used)
