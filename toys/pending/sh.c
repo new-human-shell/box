@@ -3688,7 +3688,7 @@ static int expand_redir(struct sh_process *pp, struct sh_arg *arg, int skip)
             while (zap && *ss == '\t') ss++;
 // TODO audit this ala man page
             // expand_parameter, commands, and arithmetic
-            if (x && !(sss = expand_one_arg(ss, ~NO_IFS))) {
+            if (x && !(sss = expand_one_arg(ss, NO_QUOTE|NO_BRACE|NO_TILDE|NO_NULL))) {
               s = 0;
               break;
             }
