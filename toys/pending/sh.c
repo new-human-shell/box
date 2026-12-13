@@ -543,7 +543,7 @@ GLOBALS(
     struct sh_function *function;
     FILE *source;
     int completion_scope;
-    char *ifs, *name, *filename, *_;
+    char *name, *filename, *_;
     struct sh_pipeline *pl;
     struct sh_arg arg;
     struct arg_list *delete;
@@ -920,6 +920,11 @@ static char *getvar(char *s)
   return varend(var->str)+1;
 }
 
+static char *shell_ifs(void)
+{
+  return getvar("IFS") ? : " \t\n";
+}
+
 // Append variable to ff->vars, returning *struct. Does not check duplicates.
 static struct sh_vars *addvar(char *s, struct sh_fcall *ff)
 {
@@ -1016,8 +1021,9 @@ static int recalculate(long long *dd, char **ss, int lvl)
       *ss += 2;
 
     // Assignment operators: = *= /= %= += -= <<= >>= &= ^= |=
-    } else if (lvl<=2 && (*ss)[ii = (-1 != stridx("*/%+-", **ss))
-               +2*!smemcmp(*ss, "<<", 2)+2*!smemcmp(*ss, ">>", 2)]=='=')
+    } else if (lvl<=2 && (*ss)[ii = (-1 != stridx("*/%+-&^|", **ss))
+               +2*!smemcmp(*ss, "<<", 2)+2*!smemcmp(*ss, ">>", 2)]=='='
+               && (*ss)[ii+1]!='=')
     {
       // TODO: assignments are lower priority BUT must go after variable,
       // come up with precedence checking tests?
@@ -1179,13 +1185,6 @@ static int utf8chr(char *wc, char *chrs, int *len)
   }
 
   return 0;
-}
-
-// Update $IFS cache in function call stack after variable assignment
-static void cache_ifs(char *s, struct sh_fcall *ff)
-{
-  if (strstart(&s, "IFS="))
-    do ff->ifs = s; while ((ff = ff->next) != TT.ff->prev);
 }
 
 // declare -aAilnrux
@@ -1447,8 +1446,6 @@ static struct sh_vars *setvar_long(char *s, int freeable, struct sh_fcall *ff)
     ff = new;
     if (!setvar_found(s, freeable, vv)) return 0;
   }
-  cache_ifs(vv->str, ff);
-
   return vv;
 }
 
@@ -1481,9 +1478,6 @@ static int unsetvar(char *name)
     if (!(var->flags&VAR_NOFREE)) free(var->str);
     memmove(var, var+1, sizeof(struct sh_vars)*(ff->varslen-- -(var-ff->vars)));
   }
-  if (!strcmp(name, "IFS"))
-    do ff->ifs = " \t\n"; while ((ff = ff->next) != TT.ff->prev);
-
   return 1;
 }
 
@@ -1854,8 +1848,6 @@ static struct sh_fcall *add_fcall(void)
   dlist_add_nomalloc((void *)&TT.ff, xzalloc(sizeof(struct sh_fcall)));
   TT.ff = TT.ff->prev;
   add_block();
-
-  TT.ff->ifs = TT.ff->next->ifs;
 
   return TT.ff;
 }
@@ -2874,8 +2866,8 @@ barf:
       nosplit++;
       if (flags&NO_IFS) strcpy(sep, " ");
 // TODO what if separator is bigger? Need to grab 1 column of combining chars
-      else if (0<(dd = utf8towc(&wc, TT.ff->ifs, 4)))
-        sprintf(sep, "%.*s", dd, TT.ff->ifs);
+      else if (0<(dd = utf8towc(&wc, shell_ifs(), 4)))
+        sprintf(sep, "%.*s", dd, shell_ifs());
     }
 
     // when aa proceed through entries until NULL, else process ifs once
@@ -3088,7 +3080,7 @@ barf:
         // find end of (split) word
         if ((qq&1) || nosplit) ss = ifs+strlen(ifs);
         else for (ss = ifs; *ss; ss += kk)
-          if (utf8chr(ss, TT.ff->ifs, &kk)) break;
+          if (utf8chr(ss, shell_ifs(), &kk)) break;
 
         // when no prefix, not splitting, no suffix: use existing memory
         if (!oo && !*ss && !((mm==aa.c) ? str[ii] : nosplit)) {
@@ -3129,7 +3121,7 @@ barf:
 
         // Skip trailing seperator (combining whitespace)
         kk = 0;
-        while ((jj = utf8chr(ss, TT.ff->ifs, &ll))) {
+        while ((jj = utf8chr(ss, shell_ifs(), &ll))) {
           if (!iswspace(jj) && kk++) break;
           ss += ll;
         }
@@ -5571,7 +5563,6 @@ static void subshell_setup(void)
       shv->flags |= VAR_EXPORT;
       shv->str = s;
     }
-    cache_ifs(s, TT.ff); // TODO: replace with set(get("IFS")) after loop
   }
 
   // set _ to path to this shell
@@ -5692,7 +5683,6 @@ if (DEBUG) { dprintf(2, "%d main", getpid()); for (unsigned uu = 0; toys.argv[uu
     TT.ff->arg.v++;
     TT.ff->arg.c--;
   }
-  TT.ff->ifs = " \t\n";
   TT.ff->name = dashi() ? toys.which->name : "main";
 
   // Set up environment variables and queue up initial command input source
@@ -6016,6 +6006,10 @@ void set_main(void)
       printf("%s\t%s\n", ostr[jj], TT.options&(OPT_B<<jj) ? "on" : "off");
     oo = 0;
     if (!cc || !dd) break;
+    if (!strcmp(cc, "--")) {
+      cc = toys.optargs[++ii] ? : "";
+      break;
+    }
     for (jj = 1; cc[jj]; jj++) {
       if (cc[jj] == 'o') oo++, enable = *cc == '-';
       else if (-1 != (kk = stridx("BCxuf", cc[jj]))) {
@@ -6047,7 +6041,7 @@ void set_main(void)
       if (al->arg == (void *)arg->v) break;
 
     // free last set's memory (if any) so it doesn't accumulate in loop
-    cc = *arg->v;
+    cc = *arg->v ? : TT.argv0;
     if (al) for (jj = arg->c; jj; jj--) {
       *head = al->next;
       free(al->arg);
@@ -6108,7 +6102,7 @@ static int read_separates(char *ifs, char c, int escaped)
 
 void read_main(void)
 {
-  char *ifs = TT.ff->ifs, *text, *quoted, **names = toys.optargs;
+  char *ifs, *text, *quoted, **names = toys.optargs;
   unsigned char c, delim = FLAG(d) ? *TT.read.d : '\n';
   size_t len = 0, cap = 64, start, end, at;
   int fd, escaped = 0, complete = 0, index = 0;
@@ -6122,6 +6116,7 @@ void read_main(void)
   } else for (; *names; names++)
     if (!**names || *varend(*names)) return error_msg("invalid name: %s", *names);
   names = toys.optargs;
+  ifs = xstrdup(shell_ifs());
   text = xmalloc(cap);
   quoted = xmalloc(cap);
 
@@ -6178,6 +6173,7 @@ void read_main(void)
   }
   free(quoted);
   free(text);
+  free(ifs);
   toys.exitval = !complete;
 }
 
