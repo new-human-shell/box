@@ -16,7 +16,8 @@ config PRINTF
     usage: printf FORMAT [ARGUMENT...]
 
     Format and print ARGUMENT(s) according to FORMAT, using C printf syntax
-    (% escapes for cdeEfgGiosuxX, \ escapes for abefnrtv0 or \OCTAL or \xHEX).
+    (% escapes for cdeEfgGioqsuxX, \ escapes for abefnrtv0 or \OCTAL or \xHEX).
+    %q quotes an argument for use as a shell word.
 */
 
 #define FOR_printf
@@ -76,6 +77,44 @@ done:
   return result;
 }
 
+static char *quote_word(char *word)
+{
+  char *s, *out, *next, *control = "\a\b\t\n\v\f\r\033";
+  int ansi = 0;
+
+  if (!*word) return xstrdup("''");
+  for (s = word; *s; s++)
+    if ((unsigned char)*s<32 || *s==127) {
+      ansi = 1;
+      break;
+    }
+
+  next = out = xmalloc(4*strlen(word)+4);
+  if (ansi) next = stpcpy(next, "$'");
+  for (s = word; *s; s++) {
+    unsigned char c = *s;
+
+    if (ansi && (c<32 || c==127)) {
+      int idx = stridx(control, c);
+
+      if (idx<0) next += sprintf(next, "\\%03o", c);
+      else {
+        *next++ = '\\';
+        *next++ = "abtnvfrE"[idx];
+      }
+    } else {
+      if (ansi ? (c=='\'' || c=='\\') :
+          (strchr(" \\\"'`$&;|<>()*?[]{}!^,", c) ||
+           (s==word && (c=='#' || c=='~')))) *next++ = '\\';
+      *next++ = c;
+    }
+  }
+  if (ansi) *next++ = '\'';
+  *next = 0;
+
+  return out;
+}
+
 void printf_main(void)
 {
   char **arg = toys.optargs+1;
@@ -118,7 +157,12 @@ void printf_main(void)
 
           continue;
         } else if (c == 'c') printf(toybuf, wp[0], wp[1], *aa);
-        else if (c == 's') printf(toybuf, wp[0], wp[1], aa);
+        else if (c == 's' || c == 'q') {
+          if (c=='q') aa = quote_word(aa);
+          to[3] = 's';
+          printf(toybuf, wp[0], wp[1], aa);
+          if (c=='q') free(aa);
+        }
         else if (strchr("diouxX", c)) {
           long long ll;
 

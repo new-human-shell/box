@@ -34,6 +34,10 @@ testcmd "%d null" "%d ''" "0" "" ""
 
 testcmd "%s width precision" "'%3s,%.3s,%10s,%10.3s' abcde fghij klmno pqrst" \
   "abcde,fgh,     klmno,       pqr" "" ""
+testcmd "%q quotes shell words" "'%q\n' repo 'two words' ''" \
+  "repo\ntwo\\\\ words\n''\n" "" ""
+testcmd "%q quotes control characters" $'\'%q\' $\'one\\ttwo\'' \
+  "\$'one\\\\ttwo'" "" ""
 
 # posix: "The format operand shall be reused as often as necessary to satisfy
 # the argument operands."
