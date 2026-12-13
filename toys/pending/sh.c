@@ -2569,7 +2569,8 @@ static int substring_bounds(char *start, char *end, long long *offset,
 
   if (!expand_arg_nobrace(&expanded, raw, NO_PATH|NO_SPLIT, delete, 0, 0)) {
     s = expanded.c ? *expanded.v : "";
-    if (**nospace(&s)==':' || recalculate(offset, &s, 0)) {
+    nospace(&s);
+    if (*s && (*s==':' || recalculate(offset, &s, 0))) {
       ok = 1;
       if (*s==':') {
         s++;
