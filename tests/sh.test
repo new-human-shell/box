@@ -112,6 +112,12 @@ tst 'if skips later branches after a match' \
   'choice\n1\n'
 tst 'shift reduces the positional argument count' \
   'f() { shift; echo "$#:$1"; shift; echo "$#"; }; f one two' '1:two\n0\n'
+tst 'printf -v assigns without printing' \
+  'printf -v text "%s:%q" name "a b"; printf "%s\n" "$text"' 'name:a\\ b\n'
+tst 'printf -v assigns an array element' \
+  'printf -v "words[2]" "%s" berry; printf "%s\n" "${words[2]}"' 'berry\n'
+tst 'printf -v stores parenthesized values literally' \
+  'printf -v text "%s" "(value)"; printf "%s\n" "$text"' '(value)\n'
 tst 'expand arithmetic operands in array and string slices' \
   'words=(git repo issue); i=1; printf "%s\n" "${words[@]:0:$i+1}"; last=repo; printf "%s\n" "${last:$((${#last}-1)):1}"' \
   'git\nrepo\no\n'

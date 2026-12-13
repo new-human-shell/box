@@ -115,19 +115,19 @@ static char *quote_word(char *word)
   return out;
 }
 
-void printf_main(void)
+void toy_printf(FILE *stream, char **args)
 {
-  char **arg = toys.optargs+1;
+  char **arg = args+1;
 
   // Repeat format until arguments consumed
   for (;;) {
     int seen = 0;
-    char *f = *toys.optargs;
+    char *f = *args;
 
     // Loop through characters in format
     while (*f) {
-      if (chrstart(&f, '\\')) putchar(handle_slash(&f, 0));
-      else if (!chrstart(&f, '%') || *f == '%') putchar(*f++);
+      if (chrstart(&f, '\\')) fputc(handle_slash(&f, 0), stream);
+      else if (!chrstart(&f, '%') || *f == '%') fputc(*f++, stream);
 
       // Handle %escape
       else {
@@ -150,17 +150,17 @@ void printf_main(void)
         aa = *arg ? *arg++ : "";
 
         // Output %esc using parsed format string
-        if (!c) error_exit("bad %s", *toys.optargs);
+        if (!c) error_exit("bad %s", *args);
         if (c == 'b') {
           while (*aa)
-            putchar(chrstart(&aa, '\\') ? handle_slash(&aa, 1) : *aa++);
+            fputc(chrstart(&aa, '\\') ? handle_slash(&aa, 1) : *aa++, stream);
 
           continue;
-        } else if (c == 'c') printf(toybuf, wp[0], wp[1], *aa);
+        } else if (c == 'c') fprintf(stream, toybuf, wp[0], wp[1], *aa);
         else if (c == 's' || c == 'q') {
           if (c=='q') aa = quote_word(aa);
           to[3] = 's';
-          printf(toybuf, wp[0], wp[1], aa);
+          fprintf(stream, toybuf, wp[0], wp[1], aa);
           if (c=='q') free(aa);
         }
         else if (strchr("diouxX", c)) {
@@ -170,13 +170,13 @@ void printf_main(void)
           else ll = strtoll(aa, &end, 0);
 
           sprintf(to, "*.*ll%c", c);
-          printf(toybuf, wp[0], wp[1], ll);
+          fprintf(stream, toybuf, wp[0], wp[1], ll);
         } else if (strchr("feEgG", c)) {
           long double ld = strtold(aa, &end);
 
           sprintf(to, "*.*L%c", c);
-          printf(toybuf, wp[0], wp[1], ld);
-        } else error_exit("bad %%%c@%ld", c, (long)(f-*toys.optargs));
+          fprintf(stream, toybuf, wp[0], wp[1], ld);
+        } else error_exit("bad %%%c@%ld", c, (long)(f-*args));
 
         if (end && (*end || errno==ERANGE)) perror_msg("bad %%%c %s", c, aa);
       }
@@ -186,4 +186,9 @@ void printf_main(void)
     // This only works if the format actually consumed at least one arg.
     if (!seen || !*arg) break;
   }
+}
+
+void printf_main(void)
+{
+  toy_printf(stdout, toys.optargs);
 }

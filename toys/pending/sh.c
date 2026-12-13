@@ -4160,6 +4160,60 @@ static void sh_exec(char **argv)
 }
 
 // Execute a single command at TT.ff->pl returning new sh_process instance.
+#if CFG_PRINTF
+static int printf_assignment(char **argv)
+{
+  char *name = argv[2], *end, *assignment;
+  struct {
+    char *value;
+    size_t size;
+  } *capture;
+  FILE *stream;
+  sigjmp_buf *rebound = toys.rebound;
+  int previous = toys.exitval, status = 1, assign = 0, element;
+
+  if (!name || !argv[3]) {
+    sherror_msg("usage: printf -v VARIABLE FORMAT [ARGUMENT...]");
+
+    return 2;
+  }
+  end = varend(name);
+  element = *end=='[';
+  if (end==name || (*end && (*end!='[' || !(end = subscript_end(end)) || end[1]))) {
+    sherror_msg("printf: invalid variable name: %s", name);
+
+    return 2;
+  }
+
+  // xexit may update the stream's buffer and then return by longjmp.
+  capture = xzalloc(sizeof(*capture));
+  if ((stream = open_memstream(&capture->value, &capture->size))) {
+    toys.exitval = 0;
+    NOEXIT(toy_printf(stream, argv+3));
+    status = toys.exitval;
+    toys.exitval = previous;
+    toys.rebound = rebound;
+    if (!(assign = !fclose(stream))) {
+      perror_msg("printf");
+      status = 1;
+    }
+  } else perror_msg("printf");
+
+  if (assign) {
+    assignment = xmprintf("%s=%s", name, capture->value);
+    if (!element) status |= !setvar(assignment);
+    else {
+      status |= !array_assign(assignment, 0, 0, 0);
+      free(assignment);
+    }
+  }
+  free(capture->value);
+  free(capture);
+
+  return status;
+}
+#endif
+
 static struct sh_process *run_command(int local)
 {
   char *s, *ss;
@@ -4284,6 +4338,13 @@ command: // for "command cd" and similar
       goto done;
     }
     TT.ff->_ = pp->arg.v[pp->arg.c-1];
+#if CFG_PRINTF
+    if (tl && tl->toy_main==printf_main && pp->arg.c>1 &&
+        !strcmp(pp->arg.v[1], "-v")) {
+      pp->exit = printf_assignment(pp->arg.v);
+      goto done;
+    }
+#endif
 if (DEBUG) { dprintf(2, "%d run command %p %s\n", getpid(), TT.ff, *pp->arg.v); debug_show_fds("run_command"); }
 // TODO: figure out when can exec instead of forking, ala sh -c blah
 
