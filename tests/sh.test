@@ -668,6 +668,14 @@ testing '${::} indirect' \
 testing '${::-}' 'ABC=defghi; echo ${ABC:1:-2}' 'efg\n' '' ''
 testing '${:-:-}' 'ABC=defghi; echo ${ABC:-3:2}' 'defghi\n' '' ''
 testing '${:-:-}2' 'echo ${ABC:-3:2}' '3:2\n' '' ''
+testing 'nested parameter defaults and alternates' \
+  'name=sample; sample=/abc; printf "<%s>\n" "${!name:+:${!name}}" "${missing:-pre${sample}}" "${!name:+}"' \
+  '<:/abc>\n<pre/abc>\n<>\n' '' ''
+testing 'nested parameter assignment through an indirect name' \
+  'name=unset_name; word=abc; printf "%s\n" "${!name:=prefix-${word}}" "$unset_name" "$name"' \
+  'prefix-abc\nprefix-abc\nunset_name\n' '' ''
+testing 'unused parameter words do not expand' \
+  'x=keep; unset side; echo "${x:-${side:=unexpected}}:${side-unset}"' 'keep:unset\n' '' ''
 testing '${: -:}' 'ABC=defghi; echo ${ABC: -3:2}' 'gh\n' '' ''
 testing '${@%}' 'chicken() { for i in "${@%abc}"; do echo "=$i="; done;}; chicken 1abc 2abc 3abc' '=1=\n=2=\n=3=\n' '' ''
 testing '${*%}' 'chicken() { for i in "${*%abc}"; do echo "=$i="; done;}; chicken 1abc 2abc 3abc' '=1 2 3=\n' '' ''

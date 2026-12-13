@@ -2521,11 +2521,11 @@ static char *array_key(char *start, char *end, int dict, long long max)
   return 0;
 }
 
-static char *array_parameter_word(char *start, char *end,
+static char *parameter_word(char *start, char *end, unsigned flags,
   struct arg_list **delete)
 {
   char *word = push_arg(delete, xstrndup(start, end-start));
-  char *value = expand_one_arg(word, NO_IFS|NO_NULL);
+  char *value = expand_one_arg(word, NO_IFS|NO_NULL|NO_BRACE|(flags&NO_TILDE));
 
   if (value && value!=word) push_arg(delete, value);
 
@@ -2891,29 +2891,32 @@ barf:
 
       // Are we performing surgery on this argument?
       if (slice && *slice != '}') {
+        unsigned word_flags = flags|NO_TILDE*(qq&1);
+
         dd = slice[xx = (*slice == ':')];
         if (!ifs || (xx && !*ifs)) {
           if (strchr("-?=", dd)) { // - use default = assign default ? error
-            if (array_ref)
-              ifs = array_parameter_word(slice+xx+1, str+ii-1, delete);
-            else push_arg(delete, ifs = slashcopy(slice+xx+1, "}", 0));
-            if (!ifs || dd=='?') goto barf; // TODO ? exits past "source" boundary
+            char *assign = dd=='=' && !array_ref
+              ? push_arg(delete, xstrndup(ss, varend(ss)-ss)) : 0;
+
+            if (!(ifs = parameter_word(slice+xx+1, str+ii-1, word_flags, delete)))
+              goto fail;
+            if (dd=='?') goto barf; // TODO ? exits past "source" boundary
             if (dd=='=') {
               if (array_ref) {
                 struct sh_vars *var = element_key
                   ? array_var(array_name, 0, 0) : 0;
 
                 if (!var || array_set(var, element_key, ifs, 0)) goto fail;
-              } else if (!(setvar(xmprintf("%.*s=%s", (int)(slice-ss), ss, ifs))))
+              } else if (!(setvar(xmprintf("%s=%s", assign, ifs))))
                 goto barf;
             }
           }
         } else if (dd == '-'); // NOP when ifs not empty
         // use alternate value
         else if (dd == '+') {
-          if (array_ref)
-            ifs = array_parameter_word(slice+xx+1, str+ii-1, delete);
-          else push_arg(delete, ifs = slashcopy(slice+xx+1, "}", 0));
+          if (!(ifs = parameter_word(slice+xx+1, str+ii-1, word_flags, delete)))
+            goto fail;
         }
         else if (xx) { // ${x::}
           long long la = 0, lb = LLONG_MAX, lc = 1;
