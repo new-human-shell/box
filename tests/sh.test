@@ -118,6 +118,9 @@ tst 'printf -v assigns an array element' \
   'printf -v "words[2]" "%s" berry; printf "%s\n" "${words[2]}"' 'berry\n'
 tst 'printf -v stores parenthesized values literally' \
   'printf -v text "%s" "(value)"; printf "%s\n" "$text"' '(value)\n'
+tst 'longest suffix trimming matches a variable pattern' \
+  $'tab=$\'\\t\'; record=$\'repo\\tManage repositories\'; printf "%s\\n" "${record%%$tab*}"' \
+  'repo\n'
 tst 'expand arithmetic operands in array and string slices' \
   'words=(git repo issue); i=1; printf "%s\n" "${words[@]:0:$i+1}"; last=repo; printf "%s\n" "${last:$((${#last}-1)):1}"' \
   'git\nrepo\no\n'

@@ -3026,7 +3026,7 @@ barf:
           // ${x%y} ${x%%y} suffix
           } else if (*slice=='%') {
             for (ss = ifs+strlen(ifs), yy = -1; ss>=ifs; ss--) {
-              if (0<(dd = wildcard_match(ss, s, &wild, WILD_SHORT*xx))&&!ss[dd])
+              if (0<(dd = wildcard_match(ss, s, &wild, 0)) && !ss[dd])
               {
                 yy = ss-ifs;
                 if (!xx) break;
