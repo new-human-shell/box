@@ -97,6 +97,71 @@ static void edit_remember(char *line)
   arg_add(history, xstrdup(line));
 }
 
+static char *edit_quote(char *word, size_t len, int quote, int finish)
+{
+  char *text = xmalloc(4*len+3), *out = text;
+  size_t i;
+
+  for (i = 0; i<len; i++) {
+    char c = word[i];
+
+    if (quote=='\'' && c=='\'') out = stpcpy(out, "'\\''");
+    else if (!quote && c=='\n') out = stpcpy(out, "'\n'");
+    else {
+      if ((quote=='"' && strchr("\"\\$`", c)) ||
+          (!quote && strchr(" \t\r\\\"'`$&;|<>()*?[]{}#!", c))) *out++ = '\\';
+      *out++ = c;
+    }
+  }
+  if (finish) {
+    if (quote) *out++ = quote;
+    *out++ = ' ';
+  }
+  *out = 0;
+
+  return text;
+}
+
+static void edit_complete(struct edit_line *line, int list)
+{
+  size_t start = line->cursor, len, common;
+  int i, nospace = 0, quote = 0;
+  struct sh_arg matches = sh_complete(line->text, line->cursor, &start,
+                                      &nospace, &list);
+
+  if (matches.c) {
+    char *first = *matches.v, *text;
+    int finish = matches.c==1 && !nospace && line->cursor==line->len;
+
+    common = strlen(first);
+    for (i = 1; i<matches.c; i++) {
+      for (len = 0; len<common && first[len]==matches.v[i][len]; len++);
+      common = len;
+    }
+    while ((first[common]&0xc0)==0x80) --common;
+    if (start && (line->text[start-1]=='\'' || line->text[start-1]=='"'))
+      quote = line->text[start-1];
+    text = edit_quote(first, common, quote, finish);
+    len = strlen(text);
+
+    if (len>line->cursor-start || matches.c==1)
+      edit_replace(line, start, line->cursor, text, len);
+    else if (list) {
+      fputc('\n', stderr);
+      for (i = 0; i<matches.c; i++) {
+        char *name = matches.v[i];
+
+        crunch_str(&name, INT_MAX, stderr, 0, crunch_escape);
+        fputc('\n', stderr);
+      }
+    } else fputc('\a', stderr);
+    free(text);
+  } else fputc('\a', stderr);
+
+  for (i = 0; i<matches.c; i++) free(matches.v[i]);
+  free(matches.v);
+}
+
 // Return 0 to use the ordinary stdio path when editing is unavailable.
 static int sh_read_line(char *prompt, char **result, int *interrupted)
 {
@@ -104,7 +169,7 @@ static int sh_read_line(char *prompt, char **result, int *interrupted)
   struct edit_line line = {0};
   struct sh_arg *history = &TT.edit_history;
   char keys[16] = {0}, ps[4097], *last, *draft = 0, *term = getvar("TERM");
-  int key, len, prompt_width, index = history->c;
+  int key, len, prompt_width, index = history->c, tab = 0;
 
   if ((term && !strcmp(term, "dumb")) || !isatty(2) || tcgetattr(0, &normal))
     return 0;
@@ -126,6 +191,7 @@ static int sh_read_line(char *prompt, char **result, int *interrupted)
   for (;;) {
     edit_draw(&line, last, prompt_width);
     key = scan_key(keys, -1);
+    if (key!='\t') tab = 0;
     if (key==-1 || key=='\n' || key=='\r' || (key==4 && !line.len)) break;
     if (key==3) {
       fputs("^C", stderr);
@@ -136,6 +202,11 @@ static int sh_read_line(char *prompt, char **result, int *interrupted)
     if (key==12) {
       fputs("\e[H\e[2J", stderr);
       if (last!=ps) fwrite(ps, last-ps, 1, stderr);
+    } else if (key=='\t') {
+      tcsetattr(0, TCSANOW, &normal);
+      edit_complete(&line, tab);
+      tcsetattr(0, TCSANOW, &editing);
+      tab = 1;
     } else if (key==1 || key==256+KEY_HOME) line.cursor = 0;
     else if (key==5 || key==256+KEY_END) line.cursor = line.len;
     else if (key==2 || key==256+KEY_LEFT) line.cursor = edit_prev(line.text, line.cursor);

@@ -46,6 +46,7 @@
 
 USE_SH(NEWTOY(alias, "p", TOYFLAG_NOFORK))
 USE_SH(NEWTOY(break, ">1", TOYFLAG_NOFORK))
+USE_SH(NEWTOY(builtin, 0, TOYFLAG_NOFORK))
 USE_SH(NEWTOY(cd, ">1LP[-LP]", TOYFLAG_NOFORK))
 USE_SH(NEWTOY(command, "^pVv", TOYFLAG_NOFORK))
 USE_SH(NEWTOY(compgen, 0, TOYFLAG_NOFORK))
@@ -60,9 +61,11 @@ USE_SH(NEWTOY(exit, 0, TOYFLAG_NOFORK))
 USE_SH(NEWTOY(export, "np", TOYFLAG_NOFORK))
 USE_SH(NEWTOY(jobs, "lnprs", TOYFLAG_NOFORK))
 USE_SH(NEWTOY(local, "aA[!aA]", TOYFLAG_NOFORK))
+USE_SH(NEWTOY(read, "^ru#<0d:a:", TOYFLAG_NOFORK))
 USE_SH(NEWTOY(return, ">1", TOYFLAG_NOFORK))
 USE_SH(NEWTOY(set, 0, TOYFLAG_NOFORK))
 USE_SH(NEWTOY(shift, ">1", TOYFLAG_NOFORK))
+USE_SH(NEWTOY(shopt, 0, TOYFLAG_NOFORK))
 USE_SH(NEWTOY(source, "<1", TOYFLAG_NOFORK))
 USE_SH(OLDTOY(., source, TOYFLAG_NOFORK))
 USE_SH(NEWTOY(trap, "lp", TOYFLAG_NOFORK))
@@ -145,6 +148,37 @@ config SH
     bg fg jobs kill
 
 # These are here for the help text, they're not selectable and control nothing
+config BUILTIN
+  bool
+  default n
+  depends on SH
+  help
+    usage: builtin [COMMAND [ARG...]]
+
+    Run a shell builtin, bypassing functions with the same name.
+
+config READ
+  bool
+  default n
+  depends on SH
+  help
+    usage: read [-r] [-u FD] [-d DELIM] [-a ARRAY] [NAME...]
+
+    Read a line into shell variables. Without NAME, store the line in REPLY.
+    -r  Preserve backslashes
+    -u  Read from FD instead of standard input
+    -d  Stop at DELIM's first byte, or NUL if empty
+    -a  Assign words to a zero-based indexed array
+
+config SHOPT
+  bool
+  default n
+  depends on SH
+  help
+    usage: shopt [-s|-u|-q|-p] [OPTION...]
+
+    Control shell options such as dotglob, nullglob and failglob.
+
 config ALIAS
   bool
   default n
@@ -455,12 +489,16 @@ GLOBALS(
     struct {
       char *a;
     } exec;
+    struct {
+      char *a, *d;
+      long u;
+    } read;
   };
 
   // keep SECONDS here: used to work around compiler limitation in run_command()
   long long SECONDS;
   char *isexec, *wcpat, *argv0, *traps[NSIG+2];
-  unsigned options, jobcnt;
+  unsigned options, jobcnt, shopts;
   int hfd, pid, bangpid, recursion;
   struct double_list *nextsig;
   jmp_buf forkchild;
@@ -594,6 +632,9 @@ static const char *keywords = "{\0}\0(\0)\0((\0))\0[[\0]]\0if\0then\0elif\0"
 #define OPT_C	0x200
 #define OPT_x	0x400
 #define OPT_u	0x800
+#define OPT_f	0x1000
+
+enum { SHOPT_DOTGLOB = 1, SHOPT_NULLGLOB = 2, SHOPT_FAILGLOB = 4 };
 
 // only export $PWD and $OLDPWD on first cd
 #define OPT_cd  0x80000000
@@ -2158,7 +2199,7 @@ static int do_wildcard_files(struct dirtree *node)
   patend = wildcard_path(TT.wcpat, pattern-TT.wcpat, TT.wcdeck, &ll, 1);
 
   // Don't include . entries unless explicitly asked for them
-  if (*node->name=='.' && *pattern!='.') return 0;
+  if (*node->name=='.' && *pattern!='.' && !(TT.shopts&SHOPT_DOTGLOB)) return 0;
 
   // Don't descend into non-directory (was called with DIRTREE_SYMFOLLOW)
   if (*patend && !S_ISDIR(node->st.st_mode) && *node->name) return 0;
@@ -2260,7 +2301,7 @@ static void collect_wildcards(char *new, long oo, struct sh_arg *deck)
 
 // wildcard expand data against filesystem, and add results to arg list
 // Note: this wildcard deck has extra argument at start (leftover from parsing)
-static void wildcard_add_files(struct sh_arg *arg, char *pattern,
+static int wildcard_add_files(struct sh_arg *arg, char *pattern,
   struct sh_arg *deck, struct arg_list **delete)
 {
   struct dirtree *dt;
@@ -2269,7 +2310,11 @@ static void wildcard_add_files(struct sh_arg *arg, char *pattern,
 
   // fast path: when no wildcards, add pattern verbatim
   collect_wildcards("", 0, deck);
-  if (!deck->c) return arg_add(arg, pattern);
+  if (!deck->c || (TT.options&OPT_f)) {
+    arg_add(arg, pattern);
+    deck->c = 0;
+    return 0;
+  }
 
   // Traverse starting with leading patternless path.
   pp = wildcard_path(TT.wcpat = pattern, 0, TT.wcdeck = deck, &ll, 0);
@@ -2280,7 +2325,14 @@ static void wildcard_add_files(struct sh_arg *arg, char *pattern,
   deck->c = 0;
 
   // If no match save pattern, else free tree saving each path found.
-  if (!dt) return arg_add(arg, pattern);
+  if (!dt) {
+    if (TT.shopts&SHOPT_FAILGLOB) {
+      sherror_msg("no match: %s", pattern);
+      return 1;
+    }
+    if (!(TT.shopts&SHOPT_NULLGLOB)) arg_add(arg, pattern);
+    return 0;
+  }
   while (dt) {
     while (dt->child) dt = dt->child;
     arg_add(arg, push_arg(delete, dirtree_path(dt, 0)));
@@ -2291,6 +2343,7 @@ static void wildcard_add_files(struct sh_arg *arg, char *pattern,
     } while (dt && !dt->child);
   }
 // TODO: test .*/../
+  return 0;
 }
 
 // Copy string until } including escaped }
@@ -2971,7 +3024,7 @@ barf:
           if (qq || ss!=ifs) {
             if (!(flags&NO_PATH))
               for (jj = 0; ifs[jj]; jj++) collect_wildcards(ifs, jj, ant);
-            wildcard_add_files(arg, ifs, &deck, delete);
+            if (wildcard_add_files(arg, ifs, &deck, delete)) goto fail;
           }
           continue;
         }
@@ -2990,7 +3043,10 @@ barf:
         if (!nosplit) {
           if (qq || *new || *ss) {
             push_arg(delete, new = xrealloc(new, strlen(new)+1));
-            wildcard_add_files(arg, new, &deck, delete);
+            if (wildcard_add_files(arg, new, &deck, delete)) {
+              new = 0;
+              goto fail;
+            }
             new = xstrdup(str+ii);
           }
           qq &= 1;
@@ -3016,9 +3072,12 @@ barf:
 
   // Record result.
   if (*new || qq) {
+    int failed;
+
     if (str != new) push_arg(delete, new);
-    wildcard_add_files(arg, new, &deck, delete);
+    failed = wildcard_add_files(arg, new, &deck, delete);
     new = 0;
+    if (failed) goto fail;
   }
 
   // return success after freeing
@@ -3439,6 +3498,16 @@ static int declare_var(char *s, struct sh_fcall *ff, long flags)
 
 // TODO |&
 
+static char *process_path(struct sh_process *pp, char *word)
+{
+  int fd = pipe_subshell(word+2, strlen(word+2)-1, *word=='>');
+
+  if (fd<0) return 0;
+  save_redirect(&pp->urd, -2, fd);
+
+  return push_arg(&pp->delete, xmprintf("/proc/self/fd/%d", fd));
+}
+
 // Expand arguments from arg to pp->arg, and perform redirections with
 // unredirect cleanup list saved in pp->urd and temporary allocations
 // saved to pp->delete. Returns zero for success, nonzero for failure.
@@ -3456,17 +3525,10 @@ static int expand_redir(struct sh_process *pp, struct sh_arg *arg, int skip)
 
     s = arg->v[j];
 
-    // Handle <() >() redirectionss
+    // Handle <() >() as command arguments.
     if ((*s == '<' || *s == '>') && s[1] == '(') {
-      int new = pipe_subshell(s+2, strlen(s+2)-1, *s == '>');
-
-      // Grab subshell data
-      if (new == -1) goto qfail;
-      save_redirect(&pp->urd, -2, new);
-
-      // bash uses /dev/fd/%d which requires /dev/fd to be a symlink to
-      // /proc/self/fd so we just produce that directly.
-      arg_add_del(&pp->arg, ss = xmprintf("/proc/self/fd/%d", new),&pp->delete);
+      if (!(ss = process_path(pp, s))) goto qfail;
+      arg_add(&pp->arg, ss);
 
       continue;
     }
@@ -3492,7 +3554,9 @@ static int expand_redir(struct sh_process *pp, struct sh_arg *arg, int skip)
     if (isdigit(*s) && ss-s>5) break;
 
     // expand arguments for everything but HERE docs
-    if (strncmp(ss, "<<", 2)) {
+    if ((*sss=='<' || *sss=='>') && sss[1]=='(' && strncmp(ss, "<<", 2)) {
+      if (!(sss = process_path(pp, sss))) goto qfail;
+    } else if (strncmp(ss, "<<", 2)) {
       struct sh_arg tmp = {0};
 
       if (!expand_arg(&tmp, sss, 0, &pp->delete) && tmp.c == 1) sss = *tmp.v;
@@ -3771,7 +3835,7 @@ static struct sh_process *run_command(int local)
 {
   char *s, *ss;
   struct sh_arg *arg = TT.ff->pl->arg, prefix = {0};
-  int skiplen = 0, funk, ii, jj;
+  int skiplen = 0, funk, ii, jj, builtin_only = 0;
   struct sh_process *pp = xzalloc(sizeof(*pp));
 
   // Setup function and child process contexts
@@ -3868,6 +3932,11 @@ static struct sh_process *run_command(int local)
 
 command: // for "command cd" and similar
     jj = (tl = toy_find(*pp->arg.v)) ? tl->flags : 0;
+    if (builtin_only && !(jj&(TOYFLAG_NOFORK|TOYFLAG_MAYFORK))) {
+      sherror_msg("%s: not a shell builtin", *pp->arg.v);
+      pp->exit = 1;
+      goto done;
+    }
     TT.ff->_ = pp->arg.v[pp->arg.c-1];
 if (DEBUG) { dprintf(2, "%d run command %p %s\n", getpid(), TT.ff, *pp->arg.v); debug_show_fds("run_command"); }
 // TODO: figure out when can exec instead of forking, ala sh -c blah
@@ -3899,7 +3968,10 @@ if (DEBUG) { dprintf(2, "%d builtin", getpid()); for (int xx = 0; xx<=pp->arg.c;
       if (toys.optargs != toys.argv+1) push_arg(&pp->delete, toys.optargs);
       if (toys.old_umask) umask(toys.old_umask);
       memcpy(&toys, &temp, jj);
-      if (ii==2) goto command;
+      if (ii==2 || ii==3) {
+        builtin_only = ii==3;
+        goto command;
+      }
 
     // Run command in new child process
     } else if (-1==(pp->pid = xpopen_setup(pp->arg.v, 0, sh_exec)))
@@ -5279,8 +5351,10 @@ static void subshell_setup(void)
   if (TT.sh.c) {
     TT.ff->source = fmemopen(TT.sh.c, strlen(TT.sh.c), "r");
     TT.ff->name = "-c";
-  } else if (TT.options&FLAG_s) TT.ff->source = stdin;
-  else if (*toys.optargs) {
+  } else if (TT.options&FLAG_s) {
+    TT.ff->source = stdin;
+    setvbuf(stdin, 0, _IONBF, 0);
+  } else if (*toys.optargs) {
     TT.argv0 = TT.ff->name = TT.ff->filename = *toys.optargs;
     if (!(TT.ff->source = fpathopen(TT.argv0))) perror_exit_raw(TT.argv0);
   }
@@ -5628,6 +5702,14 @@ void command_main(void)
   for (ii = 0; ii<toys.optc; ii++) show_command(toys.optargs[ii], jj);
 }
 
+void builtin_main(void)
+{
+  if (!toys.optc) return;
+  TT.ff->pp->arg.v = toys.optargs;
+  TT.ff->pp->arg.c = toys.optc;
+  siglongjmp(*toys.rebound, 3);
+}
+
 void continue_main(void)
 {
   break_main();
@@ -5644,8 +5726,8 @@ void exit_main(void)
 // lib/args.c can't +prefix & "+o history" needs space so parse cmdline here
 void set_main(void)
 {
-  char *cc, *ostr[] = {"braceexpand", "noclobber", "xtrace"};
-  int ii, jj, kk, oo = 0, dd = 0;
+  char *cc, *ostr[] = {"braceexpand", "noclobber", "xtrace", "nounset", "noglob"};
+  int ii, jj, kk, oo = 0, dd = 0, enable = 0;
 
   // display visible variables
   if (!*toys.optargs) {
@@ -5664,7 +5746,7 @@ void set_main(void)
     if ((cc = toys.optargs[ii]) && !(dd = stridx("-+", *cc)+1) && oo--) {
       for (jj = 0; jj<ARRAY_LEN(ostr); jj++) if (!strcmp(cc, ostr[jj])) break;
       if (jj != ARRAY_LEN(ostr)) {
-        if (dd==1) TT.options |= OPT_B<<jj;
+        if (enable) TT.options |= OPT_B<<jj;
         else TT.options &= ~(OPT_B<<jj);
 
         continue;
@@ -5676,8 +5758,8 @@ void set_main(void)
     oo = 0;
     if (!cc || !dd) break;
     for (jj = 1; cc[jj]; jj++) {
-      if (cc[jj] == 'o') oo++;
-      else if (-1 != (kk = stridx("BCxu", cc[jj]))) {
+      if (cc[jj] == 'o') oo++, enable = *cc == '-';
+      else if (-1 != (kk = stridx("BCxuf", cc[jj]))) {
         if (*cc == '-') TT.options |= OPT_B<<kk;
         else TT.options &= ~(OPT_B<<kk);
       } else error_exit("bad -%c", toys.optargs[ii][1]);
@@ -5721,6 +5803,123 @@ void set_main(void)
       arg_add(arg, push_arg(&ff->pp->delete, xstrdup(toys.optargs[ii++])));
     push_arg(&ff->pp->delete, arg->v);
   }
+}
+
+void shopt_main(void)
+{
+  static char *options[] = {"dotglob", "nullglob", "failglob"};
+  char **arg = toys.optargs, *action = 0;
+  unsigned mask = 0;
+  int i, active;
+
+  if (*arg && **arg=='-') {
+    action = *arg++;
+    if (!action[1] || action[2] || !strchr("suqp", action[1]))
+      return error_msg("unknown option: %s", action);
+  }
+  for (; *arg; arg++) {
+    for (i = 0; i<ARRAY_LEN(options) && strcmp(*arg, options[i]); i++);
+    if (i==ARRAY_LEN(options)) return error_msg("unknown shell option: %s", *arg);
+    mask |= 1U<<i;
+  }
+  if (!mask) mask = (1U<<ARRAY_LEN(options))-1;
+
+  if (action && action[1]=='q') toys.exitval = (TT.shopts&mask)!=mask;
+  else if (action && action[1]=='s' && *toys.optargs && toys.optargs[1])
+    TT.shopts |= mask;
+  else if (action && action[1]=='u' && *toys.optargs && toys.optargs[1])
+    TT.shopts &= ~mask;
+  else for (i = 0; i<ARRAY_LEN(options); i++) {
+    if (!(mask&(1U<<i))) continue;
+    active = !!(TT.shopts&(1U<<i));
+    if (action && action[1]=='p') printf("shopt -%c %s\n", active?'s':'u', options[i]);
+    else if (!action || active==(action[1]=='s'))
+      printf("%s\t%s\n", options[i], active?"on":"off");
+    if (!active && action && action[1]=='p') toys.exitval = 1;
+  }
+}
+
+#define FOR_read
+#include "generated/flags.h"
+
+static int read_separates(char *ifs, char c, int escaped)
+{
+  return !escaped && strchr(ifs, c);
+}
+
+void read_main(void)
+{
+  char *ifs = TT.ff->ifs, *text, *quoted, **names = toys.optargs;
+  unsigned char c, delim = FLAG(d) ? *TT.read.d : '\n';
+  size_t len = 0, cap = 64, start, end, at;
+  int fd, escaped = 0, complete = 0, index = 0;
+  struct sh_vars *array = 0;
+
+  if (TT.read.u>INT_MAX) return error_msg("invalid file descriptor");
+  fd = TT.read.u;
+  if (FLAG(a)) {
+    if (!(array = array_var(TT.read.a, 0, VAR_ARRAY)) || check_rovar(array)) return;
+    array_clear(array);
+  } else for (; *names; names++)
+    if (!**names || *varend(*names)) return error_msg("invalid name: %s", *names);
+  names = toys.optargs;
+  text = xmalloc(cap);
+  quoted = xmalloc(cap);
+
+  while (read(fd, &c, 1)==1) {
+    if (!escaped && c==delim) {
+      complete = 1;
+      break;
+    }
+    if (!escaped && !FLAG(r) && c=='\\') {
+      escaped = 1;
+      continue;
+    }
+    if (c && !(escaped && c=='\n')) {
+      if (len+1>=cap) {
+        text = xrealloc(text, cap *= 2);
+        quoted = xrealloc(quoted, cap);
+      }
+      text[len] = c;
+      quoted[len++] = escaped;
+    }
+    escaped = 0;
+  }
+  text[len] = 0;
+
+  if (!array && !*names) setvarval("REPLY", text);
+  else {
+    // Trim IFS whitespace at the outer edges. Non-whitespace separators
+    // delimit empty fields, and the last named variable takes the remainder.
+    while (len && isspace((unsigned char)text[len-1]) &&
+           read_separates(ifs, text[len-1], quoted[len-1])) --len;
+    for (at = 0; at<len && isspace((unsigned char)text[at]) &&
+         read_separates(ifs, text[at], quoted[at]); at++);
+
+    while (array ? at<len : *names!=0) {
+      char key[32], *word;
+
+      start = at;
+      if (!array && !names[1]) at = len;
+      else while (at<len && !read_separates(ifs, text[at], quoted[at])) ++at;
+      end = at;
+      while (at<len && isspace((unsigned char)text[at]) &&
+             read_separates(ifs, text[at], quoted[at])) ++at;
+      if (at<len && read_separates(ifs, text[at], quoted[at])) ++at;
+      while (at<len && isspace((unsigned char)text[at]) &&
+             read_separates(ifs, text[at], quoted[at])) ++at;
+
+      word = xstrndup(text+start, end-start);
+      if (array) {
+        snprintf(key, sizeof(key), "%d", index++);
+        if (array_set(array, key, word, 0)) complete = 0;
+      } else if (!setvarval(*names++, word)) complete = 0;
+      free(word);
+    }
+  }
+  free(quoted);
+  free(text);
+  toys.exitval = !complete;
 }
 
 #define FOR_trap
