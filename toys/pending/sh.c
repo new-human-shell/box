@@ -774,6 +774,8 @@ static char *varend(char *s)
 
 static char *parse_word(char *start, int early);
 static char *expand_one_arg(char *new, unsigned flags);
+static int expand_arg_nobrace(struct sh_arg *arg, char *str, unsigned flags,
+  struct arg_list **delete, struct sh_arg *ant, long *measure);
 
 // Return the closing bracket of a subscript, ignoring quoted brackets.
 static char *subscript_end(char *s)
@@ -2535,6 +2537,31 @@ static char *parameter_word(char *start, char *end, unsigned flags,
 static char *expand_trim_pattern(char *start, char *end, struct sh_arg *wild,
   struct arg_list **delete);
 
+// Substring offsets and lengths are arithmetic expressions after shell expansion.
+static int substring_bounds(char *start, char *end, long long *offset,
+  long long *length, struct arg_list **delete)
+{
+  struct sh_arg expanded = {0};
+  char *raw = push_arg(delete, xstrndup(start, end-start)), *s;
+  int ok = 0;
+
+  if (!expand_arg_nobrace(&expanded, raw, NO_PATH|NO_SPLIT, delete, 0, 0)) {
+    s = expanded.c ? *expanded.v : "";
+    if (**nospace(&s)==':' || recalculate(offset, &s, 0)) {
+      ok = 1;
+      if (*s==':') {
+        s++;
+        if (!**nospace(&s)) *length = 0;
+        else ok = recalculate(length, &s, 0);
+      }
+      ok = ok && !*s;
+    }
+  }
+  free(expanded.v);
+
+  return ok;
+}
+
 // expand str appending to arg using above flag defines, add mallocs to delete
 // if ant not null, save wildcard deck there instead of expanding vs filesystem
 // If measure stop at *measure and return input bytes consumed in *measure
@@ -2836,13 +2863,8 @@ barf:
     if (array_list && *slice==':' && !strchr("-+?=", slice[1])) {
       long long from = 0, count = aa.c;
 
-      s = slice+1;
-      if (!recalculate(&from, &s, 0)) goto barf;
-      if (*s==':') {
-        s++;
-        if (!recalculate(&count, &s, 0)) goto barf;
-      }
-      if (*s!='}' || count<0) goto barf;
+      if (!substring_bounds(slice+1, str+ii-1, &from, &count, delete) || count<0)
+        goto barf;
       if (from<0) {
         if (indices) from += indices[aa.c-1], from++;
         else from += aa.c;
@@ -2856,7 +2878,7 @@ barf:
         aa.v += from;
         aa.c = count<aa.c-from ? count : aa.c-from;
       }
-      slice = s;
+      slice = str+ii-1;
     }
     if (array_list && !aa.c && cc=='@' && *slice=='}' && str[0]=='"'
       && str[1]=='$' && (ss==str+3 || (ss==str+4 && str[3]=='!'))
@@ -2919,22 +2941,10 @@ barf:
             goto fail;
         }
         else if (xx) { // ${x::}
-          long long la = 0, lb = LLONG_MAX, lc = 1;
+          long long la = 0, lb = LLONG_MAX, lc;
 
-          ss = ++slice;
-          nospace(&ss);
-          if ((*ss==':' ? 1 : (lc = recalculate(&la, &ss, 0))) && *ss == ':') {
-            ss++;
-            if (**nospace(&ss)=='}') lb = 0;
-            else lc = recalculate(&lb, &ss, 0);
-          }
-          if (!lc || *ss != '}') {
-            // Find ${blah} context for error message
-            while (*slice!='$') slice--;
-            sherror_msg("bad %.*s @ %ld", (int)(strchr(ss, '}')+1-slice), slice,
-              (long)(ss-slice));
-            goto fail;
-          }
+          if (!substring_bounds(slice+1, str+ii-1, &la, &lb, delete)) goto barf;
+          slice++;
 
           // This isn't quite what bash does, but close enough.
           if (!(lc = aa.c)) lc = strlen(ifs);

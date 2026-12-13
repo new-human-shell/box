@@ -112,6 +112,9 @@ tst 'if skips later branches after a match' \
   'choice\n1\n'
 tst 'shift reduces the positional argument count' \
   'f() { shift; echo "$#:$1"; shift; echo "$#"; }; f one two' '1:two\n0\n'
+tst 'expand arithmetic operands in array and string slices' \
+  'words=(git repo issue); i=1; printf "%s\n" "${words[@]:0:$i+1}"; last=repo; printf "%s\n" "${last:$((${#last}-1)):1}"' \
+  'git\nrepo\no\n'
 
 tst 'compgen word list, filter, and affixes' \
   'compgen -W "red green gray" -X gray -P "--color=" -S ":" -- gr' \
