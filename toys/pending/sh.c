@@ -6041,8 +6041,7 @@ void set_main(void)
       if (al->arg == (void *)arg->v) break;
 
     // free last set's memory (if any) so it doesn't accumulate in loop
-    cc = *arg->v ? : TT.argv0;
-    if (al) for (jj = arg->c; jj; jj--) {
+    if (al) for (jj = arg->c+1; jj; jj--) {
       *head = al->next;
       free(al->arg);
       free(al);
@@ -6051,7 +6050,8 @@ void set_main(void)
 
     // Add copies of each new argument, scheduling them for deletion.
     *arg = (struct sh_arg){0, 0};
-    arg_add(arg, cc);
+    arg_add(arg, 0);
+    arg->c = ff->shift = 0;
     while (toys.optargs[ii])
       arg_add(arg, push_arg(&ff->pp->delete, xstrdup(toys.optargs[ii++])));
     push_arg(&ff->pp->delete, arg->v);
