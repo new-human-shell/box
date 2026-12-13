@@ -555,7 +555,8 @@ static int completion_call_function(struct sh_arg *matches, char *name,
   call = add_fcall();
   (call->function = function)->refcount++;
   call->arg = (struct sh_arg){.v = argv, .c = 3};
-  call->pl = function->pipeline;
+  // The function's head is a sentinel normally skipped by run_command().
+  call->pl = function->pipeline->next;
   TT.completion_options = options;
   run_lines_until(scope);
   rc = toys.exitval;
