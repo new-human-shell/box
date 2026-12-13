@@ -550,6 +550,7 @@ static int completion_call_function(struct sh_arg *matches, char *name,
 
   parent = TT.ff;
   scope = add_fcall();
+  scope->completion_scope = 1;
   if (input->line) completion_export(input, scope, 0);
   completion_store_array("COMPREPLY", scope, &values);
   call = add_fcall();

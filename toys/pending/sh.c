@@ -542,6 +542,7 @@ GLOBALS(
 
     struct sh_function *function;
     FILE *source;
+    int completion_scope;
     char *ifs, *name, *filename, *_;
     struct sh_pipeline *pl;
     struct sh_arg arg;
@@ -4019,7 +4020,8 @@ if (DEBUG) { dprintf(2, "%d builtin", getpid()); for (int xx = 0; xx<=pp->arg.c;
 
 done:
   // pop the new function context if nothing left for it to do
-  while (!TT.ff->source && !TT.ff->pl) end_fcall();
+  while (!TT.ff->source && !TT.ff->pl && !TT.ff->completion_scope)
+    end_fcall();
 
   return pp;
 }
