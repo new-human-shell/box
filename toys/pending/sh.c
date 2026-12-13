@@ -3843,6 +3843,49 @@ static int conditional_predicate(char **args, int len)
   return !!test_primitive(args, &len);
 }
 
+static int conditional_regex(char *text, char *pattern)
+{
+  regex_t regex;
+  regmatch_t empty = {0}, *match = &empty;
+  struct sh_vars captures = {.str = "BASH_REMATCH=", .flags = VAR_ARRAY}, *var;
+  size_t i, count = 1;
+  int result = 0;
+
+  // Some regex implementations reject an empty ERE. It matches at offset 0.
+  if (*pattern) {
+    if ((result = regcomp(&regex, pattern, REG_EXTENDED))) {
+      char message[128];
+
+      regerror(result, &regex, message, sizeof(message));
+      sherror_msg("invalid regular expression '%s': %s", pattern, message);
+
+      return -2;
+    }
+    count = regex.re_nsub+1;
+    match = xmalloc(count*sizeof(*match));
+    result = regexec(&regex, text, count, match, 0);
+    regfree(&regex);
+  }
+
+  // The input might refer to the old BASH_REMATCH, so copy it before replacing.
+  captures.array = xzalloc(sizeof(*captures.array));
+  for (i = 0; !result && i<count; i++) {
+    char index[24], *value = match[i].rm_so<0 ? xstrdup("")
+      : xstrndup(text+match[i].rm_so, match[i].rm_eo-match[i].rm_so);
+
+    sprintf(index, "%zu", i);
+    array_set(&captures, index, value, 0);
+    free(value);
+  }
+  if ((var = array_var("BASH_REMATCH", 0, VAR_ARRAY))) {
+    array_clear(var);
+    var->array = captures.array;
+  } else array_clear(&captures);
+  if (match!=&empty) free(match);
+
+  return !result;
+}
+
 static int conditional_primary(struct sh_process *pp, char ***next, char **end,
   int run, int depth)
 {
@@ -3883,20 +3926,7 @@ static int conditional_primary(struct sh_process *pp, char ***next, char **end,
   }
   if (!run) return 0;
   if (op && !strcmp(op, "=~")) {
-    regex_t regex;
-
-    if (!*args[2]) result = 1;
-    else if (!(result = regcomp(&regex, args[2], REG_EXTENDED|REG_NOSUB))) {
-      result = !regexec(&regex, args[0], 0, 0, 0);
-      regfree(&regex);
-    } else {
-      char message[128];
-
-      regerror(result, &regex, message, sizeof(message));
-      sherror_msg("invalid regular expression '%s': %s", args[2], message);
-
-      return -2;
-    }
+    if ((result = conditional_regex(args[0], args[2]))<0) return result;
   } else if (op && strchr("=!", *op))
     result = (!fnmatch(args[2], args[0], 0))^(*op=='!');
   else if (len==1) result = **args!=0;

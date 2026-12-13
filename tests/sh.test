@@ -844,6 +844,17 @@ testing '[[ extended regex and alternation ]]' \
   'yes\n' '' ''
 testing '[[ quoted regex characters ]]' \
   '[[ "a+b" =~ "a+"b && ! aaab =~ "a+"b ]] && echo yes' 'yes\n' '' ''
+testing '[[ regex captures include unmatched groups ]]' \
+  '[[ a =~ ^(a)(b)?$ ]]; printf "%s:%s:%s:%s\n" "${BASH_REMATCH[0]}" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${#BASH_REMATCH[@]}"' \
+  'a:a::3\n' '' ''
+testing '[[ regex can match against a previous capture ]]' \
+  '[[ abc =~ (ab)c ]]; [[ ${BASH_REMATCH[1]} =~ b ]]; echo "${BASH_REMATCH[0]}:${#BASH_REMATCH[@]}"' \
+  'b:1\n' '' ''
+testing '[[ regex preserves captures on error and clears on no match ]]' \
+  '[[ ab =~ (a)b ]]; [[ x =~ [ ]] 2>/dev/null; echo "${BASH_REMATCH[0]}"; [[ x =~ z ]]; declare -p BASH_REMATCH' \
+  'ab\ndeclare -a BASH_REMATCH=()\n' '' ''
+testing '[[ empty regex records an empty match ]]' \
+  '[[ abc =~ "" ]]; echo "${#BASH_REMATCH[@]}:${BASH_REMATCH[0]}"' '1:\n' '' ''
 testing '[[ invalid regex returns 2 ]]' \
   '[[ a =~ [ ]] 2>/dev/null; echo "$?"' '2\n' '' ''
 testing '[[ integers use shell arithmetic ]]' \
