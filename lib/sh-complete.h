@@ -568,7 +568,6 @@ static int completion_call_function(struct sh_arg *matches, char *name,
         array_collect(reply, &values, 0, &delete);
         for (i = 0; i<values.c; i++)
           completion_add(matches, values.v[i], strlen(values.v[i]), 0);
-        free(values.v);
         llist_traverse(delete, llist_free_arg);
       } else if (*getvar("COMPREPLY"))
         completion_add(matches, getvar("COMPREPLY"), strlen(getvar("COMPREPLY")),
