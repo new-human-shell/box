@@ -989,7 +989,7 @@ static int recalculate(long long *dd, char **ss, int lvl)
       else if (cc=='&') *dd &= ee;
       else if (cc=='^') *dd ^= ee;
       else if (cc=='|') *dd |= ee;
-      else if (!cc) *dd = ee;
+      else if (cc=='=') *dd = ee;
       else if (!ee) {
         sherror_msg("%c0", cc);
 
@@ -4295,6 +4295,14 @@ if (DEBUG) dprintf(2, "%d %p(%d) %s word=%.*s\n", getpid(), pl, pl ? pl->type : 
     } else if (strchr(";|&", *s) && strncmp(s, "&>", 2)) {
       arg->c--;
 
+      // A for header already ended its segment before the optional ';'.
+      if (!arg->c && !strcmp(s, ";") && !smemcmp(ex, "do\0C", 4) &&
+          pl->prev->type==1) {
+        arg->v[0] = 0;
+        free(s);
+        continue;
+      }
+
       // Connecting nonexistent statements is an error
       if (!arg->c || !smemcmp(ex, "do\0A", 4)) goto flush;
 
@@ -4303,9 +4311,6 @@ if (DEBUG) dprintf(2, "%d %p(%d) %s word=%.*s\n", getpid(), pl, pl ? pl->type : 
         arg->v[arg->c] = 0;
         free(s);
         s = 0;
-// TODO can't have ; between "for i" and in or do. (Newline yes, ; no. Why?)
-        if (!arg->c && !smemcmp(ex, "do\0C", 4)) continue;
-
       // ;; and friends only allowed in case statements
       } else if (*s == ';') goto flush;
       pl->count = -1;
@@ -4862,20 +4867,23 @@ if (DEBUG) dprintf(2, "%d s=%s ss=%s ctl=%s type=%d pl=%p ff=%p\n", getpid(), (T
 
           // in (;;)
           else if (!strncmp(TT.ff->blk->fvar = ss, "((", 2)) {
-            char *in = ss+2, *out;
+            char *in = ss+2, *out, *end;
             long long ll;
 
             TT.ff->blk->loop = 1;
             for (i = 0; i<3; i++) {
               if (i==2) k = strlen(in)-2;
               else {
-                // perform expansion but immediately discard it to find ;
-                k = ';';
-                pp = xzalloc(sizeof(*pp));
-                if (expand_arg_nobrace(&pp->arg, ss+2, NO_PATH|NO_SPLIT,
-                    &pp->delete, 0, &k)) break;
-                free_process(pp);
-                if (in[k] != ';') break;
+                for (end = in; *end && *end!=';';) {
+                  if (isspace((unsigned char)*end)) end++;
+                  else {
+                    out = parse_word(end, 0);
+                    if (!out || out==(void *)1) break;
+                    end = out==end ? end+1 : out;
+                  }
+                }
+                if (*end!=';') break;
+                k = end-in;
               }
               (out = xmalloc(k+1))[k] = 0;
               memcpy(out, in, k);
