@@ -97,7 +97,8 @@ static void edit_remember(char *line)
   arg_add(history, xstrdup(line));
 }
 
-static char *edit_quote(char *word, size_t len, int quote, int finish)
+static char *edit_quote(char *word, size_t len, int quote, int finish,
+  int noquote)
 {
   char *text = xmalloc(4*len+3), *out = text;
   size_t i;
@@ -105,7 +106,8 @@ static char *edit_quote(char *word, size_t len, int quote, int finish)
   for (i = 0; i<len; i++) {
     char c = word[i];
 
-    if (quote=='\'' && c=='\'') out = stpcpy(out, "'\\''");
+    if (!quote && noquote) *out++ = c;
+    else if (quote=='\'' && c=='\'') out = stpcpy(out, "'\\''");
     else if (!quote && c=='\n') out = stpcpy(out, "'\n'");
     else {
       if ((quote=='"' && strchr("\"\\$`", c)) ||
@@ -125,13 +127,15 @@ static char *edit_quote(char *word, size_t len, int quote, int finish)
 static void edit_complete(struct edit_line *line, int list)
 {
   size_t start = line->cursor, len, common;
-  int i, nospace = 0, quote = 0;
+  int i, quote = 0;
+  unsigned flags;
   struct sh_arg matches = sh_complete(line->text, line->cursor, &start,
-                                      &nospace, &list);
+                                      &flags, list);
 
   if (matches.c) {
     char *first = *matches.v, *text;
-    int finish = matches.c==1 && !nospace && line->cursor==line->len;
+    int finish = matches.c==1 && !(flags&SH_COMPLETE_NOSPACE)
+      && line->cursor==line->len;
 
     common = strlen(first);
     for (i = 1; i<matches.c; i++) {
@@ -141,7 +145,7 @@ static void edit_complete(struct edit_line *line, int list)
     while ((first[common]&0xc0)==0x80) --common;
     if (start && (line->text[start-1]=='\'' || line->text[start-1]=='"'))
       quote = line->text[start-1];
-    text = edit_quote(first, common, quote, finish);
+    text = edit_quote(first, common, quote, finish, flags&SH_COMPLETE_NOQUOTE);
     len = strlen(text);
 
     if (len>line->cursor-start || matches.c==1)

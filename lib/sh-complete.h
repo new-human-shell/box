@@ -844,9 +844,9 @@ static struct sh_compspec *completion_spec_for(struct comp_input *input)
 
 // The editor owns the returned vector and each candidate. Replace start..cursor.
 static struct sh_arg sh_complete(char *line, size_t cursor, size_t *start,
-  int *nospace, int *list)
+  unsigned *flags, int list)
 {
-  struct comp_input input = {.line = line, .cursor = cursor, .list = *list};
+  struct comp_input input = {.line = line, .cursor = cursor, .list = list};
   struct sh_compspec *spec;
   struct comp_rules rules;
   struct sh_arg matches = {0};
@@ -862,7 +862,9 @@ static struct sh_arg sh_complete(char *line, size_t cursor, size_t *start,
     }
 
     rc = completion_generate(&matches, &rules, &input);
-    *nospace = !!(rules.options&C_NOSPACE);
+    *flags = 0;
+    if (rules.options&C_NOSPACE) *flags |= SH_COMPLETE_NOSPACE;
+    if (rules.options&C_NOQUOTE) *flags |= SH_COMPLETE_NOQUOTE;
     completion_free_rules(&rules);
     if (rc!=124 || attempt) break;
     completion_free_args(&matches);
@@ -871,7 +873,7 @@ static struct sh_arg sh_complete(char *line, size_t cursor, size_t *start,
     char *name = *matches.v;
     size_t len = strlen(name);
 
-    if (len && name[len-1]=='/') *nospace = 1;
+    if (len && name[len-1]=='/') *flags |= SH_COMPLETE_NOSPACE;
   }
   completion_free_args(&input.words);
   free(input.current);

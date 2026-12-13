@@ -618,8 +618,9 @@ static void debug_show_fds(char *who)
 // functions contain pipelines contain functions: prototype because loop
 static void free_pipeline(void *pipeline);
 static void run_script_until(struct sh_fcall *stop);
+enum { SH_COMPLETE_NOSPACE = 1, SH_COMPLETE_NOQUOTE = 2 };
 static struct sh_arg sh_complete(char *line, size_t cursor, size_t *start,
-  int *nospace, int *list);
+  unsigned *flags, int list);
 // recalculate can get/set variables, setvar calls recalculate for -i
 static struct sh_vars *setvar(char *str);
 
