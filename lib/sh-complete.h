@@ -559,7 +559,7 @@ static int completion_call_function(struct sh_arg *matches, char *name,
   // The function's head is a sentinel normally skipped by run_command().
   call->pl = function->pipeline->next;
   TT.completion_options = options;
-  run_lines_until(scope);
+  run_script_until(scope);
   rc = toys.exitval;
   TT.completion_options = old_options;
   while (TT.ff!=scope && TT.ff!=parent) end_fcall();

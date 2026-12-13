@@ -617,6 +617,7 @@ static void debug_show_fds(char *who)
 
 // functions contain pipelines contain functions: prototype because loop
 static void free_pipeline(void *pipeline);
+static void run_script_until(struct sh_fcall *stop);
 static struct sh_arg sh_complete(char *line, size_t cursor, size_t *start,
   int *nospace, int *list);
 // recalculate can get/set variables, setvar calls recalculate for -i
@@ -5621,13 +5622,50 @@ static void subshell_setup(void)
   addvar("_=", TT.ff)->flags = VAR_NOFREE;
 }
 
-void sh_main(void)
+static void run_script_until(struct sh_fcall *stop)
 {
 // TODO should expect also move into TT.ff like pl did
   struct double_list *expect = 0;
   char *new;
   unsigned more = 0;
 
+  for (;;) {
+    // if this fcall has source but not dlist_terminate()d pl, get line & parse
+    if (TT.ff->source && (!TT.ff->pl || TT.ff->pl->prev)) {
+      int interrupted = 0;
+
+      new = get_next_line(TT.ff->source, more+1, &interrupted);
+      if (interrupted) {
+        toys.exitval = 128+SIGINT;
+        more = 2;
+      } else {
+        more = parse_line(new, &expect);
+        if (more==1) {
+          if (new) continue;
+          syntax_err("unexpected end of file");
+        }
+        // at EOF or error, close source and signal run_lines to pop fcall
+        if (!new && TT.ff->source) {
+          fclose(TT.ff->source);
+          TT.ff->source = 0;
+        }
+      }
+    }
+
+    // TODO: source <(echo 'echo hello\') vs source <(echo -n 'echo hello\')
+    // prints "hello" vs "hello\"
+    if (!more) run_lines_until(stop);
+    if (!TT.ff || TT.ff==stop) break;
+    more = 0;
+    llist_traverse(TT.ff->pl, free_pipeline);
+    TT.ff->pl = 0;
+    llist_traverse(expect, free);
+    expect = 0;
+  }
+}
+
+void sh_main(void)
+{
 if (DEBUG) { dprintf(2, "%d main", getpid()); for (unsigned uu = 0; toys.argv[uu]; uu++) dprintf(2, " %s", toys.argv[uu]); dprintf(2, "\n"); }
 
   signify(SIGPIPE, 0);
@@ -5668,39 +5706,7 @@ if (DEBUG) { dprintf(2, "%d main", getpid()); for (unsigned uu = 0; toys.argv[uu
 
   // Main execution loop: read input and execute lines, with or without prompts.
   if (CFG_TOYBOX_FORK) setjmp(TT.forkchild);
-  for (;;) {
-    // if this fcall has source but not dlist_terminate()d pl, get line & parse
-    if (TT.ff->source && (!TT.ff->pl || TT.ff->pl->prev)) {
-      int interrupted = 0;
-
-      new = get_next_line(TT.ff->source, more+1, &interrupted);
-      if (interrupted) {
-        toys.exitval = 128+SIGINT;
-        more = 2;
-      } else {
-        more = parse_line(new, &expect);
-        if (more==1) {
-          if (new) continue;
-          syntax_err("unexpected end of file");
-        }
-        // at EOF or error, close source and signal run_lines to pop fcall
-        if (!new && TT.ff->source) {
-          fclose(TT.ff->source);
-          TT.ff->source = 0;
-        }
-      }
-    }
-
-    // TODO: source <(echo 'echo hello\') vs source <(echo -n 'echo hello\')
-    // prints "hello" vs "hello\"
-    if (!more) run_lines_until(0);
-    if (!TT.ff) break;
-    more = 0;
-    llist_traverse(TT.ff->pl, free_pipeline);
-    TT.ff->pl = 0;
-    llist_traverse(expect, free);
-    expect = 0;
-  }
+  run_script_until(0);
 
   // exit signal.
 }
