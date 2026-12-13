@@ -553,7 +553,7 @@ GLOBALS(
       struct sh_blockstack *next;
       struct sh_pipeline *start, *middle;
       struct sh_process *pp;       // list of processes piping in to us
-      int run, loop, *urd, pout, pipe;
+      int run, matched, loop, *urd, pout, pipe;
       struct sh_arg farg;          // for/select arg stack, case wildcard deck
       struct arg_list *fdelete;    // farg's cleanup list
       char *fvar;                  // for/select's iteration variable name
@@ -5082,9 +5082,15 @@ if (DEBUG) dprintf(2, "%d s=%s ss=%s ctl=%s type=%d pl=%p ff=%p\n", getpid(), (T
       } else if (!strcmp(s, "then")) {
 do_then:
         TT.ff->blk->run = TT.ff->blk->run && !toys.exitval;
+        if (*s=='t') TT.ff->blk->matched = TT.ff->blk->run;
         toys.exitval = 0;
-      } else if (!strcmp(s, "else") || !strcmp(s, "elif"))
-        TT.ff->blk->run = !TT.ff->blk->run;
+      } else if (!strcmp(s, "else") || !strcmp(s, "elif")) {
+        if (TT.ff->blk->matched) {
+          TT.ff->pl = TT.ff->blk->start->end;
+          continue;
+        }
+        TT.ff->blk->run = 1;
+      }
 
       // Loop
       else if (!strcmp(s, "do")) {

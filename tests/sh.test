@@ -107,6 +107,9 @@ tst "smoketest" "echo hello" "hello\n"
 
 tst 'arithmetic for with different length clauses' \
   'for ((i = 1; i < 14; i += 4)); do echo "$i"; done' '1\n5\n9\n13\n'
+tst 'if skips later branches after a match' \
+  'if true; then echo choice; false; elif true; then echo wrong; else echo wrong; fi; echo "$?"' \
+  'choice\n1\n'
 
 tst 'compgen word list, filter, and affixes' \
   'compgen -W "red green gray" -X gray -P "--color=" -S ":" -- gr' \
@@ -117,7 +120,7 @@ tst 'compopt changes registered options' \
   'complete -W "red green" colors; compopt -o nospace colors && echo kept; complete -r colors; compopt -o default colors 2>/dev/null || echo removed' \
   'kept\nremoved\n'
 toyonly tst 'compgen reads a function reply array' \
-  'choose() { COMPREPLY=("two words" three); compopt -o nospace; }; compgen -F choose' \
+  'choose() { COMPREPLY=("two words" three); compopt -o nospace; return 0; }; compgen -F choose' \
   'two words\nthree\n'
 toyonly tst 'compgen stores an indexed array' \
   'compgen -V result -W "orange one two" -- o; printf "%s\n" "${result[@]}"' \
