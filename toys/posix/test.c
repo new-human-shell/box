@@ -54,7 +54,7 @@ config TEST_GLUE
 #include "toys.h"
 
 // Consume 3, 2, or 1 argument test, returning result and *count used.
-static int do_test(char **args, int *count)
+int test_primitive(char **args, int *count)
 {
   char c, *s;
   int i;
@@ -154,7 +154,7 @@ void test_main(void)
     if (!len) perror_exit("need arg @%d", pos);
 
     // Evaluate next test
-    result = do_test(toys.optargs+pos, &len);
+    result = test_primitive(toys.optargs+pos, &len);
     pos += len;
     // Single argument could be ! ( or nonempty
     if (!len) {

@@ -833,6 +833,27 @@ testing "[[1 >0]] doesn't need that second space" \
 testing '[[1<2]] is alphabetical, not numeric' '[[ 123 < 19 ]] && echo yes' \
   'yes\n' '' ''
 testing '[[~]]' '[[ ~ == $HOME ]] && echo yes' 'yes\n' '' ''
+testing '[[ quoted prefix followed by a wildcard ]]' \
+  'prefix="q[ ];"; [[ "q[ ]; tail" == "$prefix"* && qx != "$prefix"* ]] && echo yes' \
+  'yes\n' '' ''
+testing '[[ extended regex and alternation ]]' \
+  '[[ Owner/Repo =~ ^[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+$ && a123 =~ ^(b|a)[0-9]+$ ]] && echo yes' \
+  'yes\n' '' ''
+testing '[[ quoted regex characters ]]' \
+  '[[ "a+b" =~ "a+"b && ! aaab =~ "a+"b ]] && echo yes' 'yes\n' '' ''
+testing '[[ invalid regex returns 2 ]]' \
+  '[[ a =~ [ ]] 2>/dev/null; echo "$?"' '2\n' '' ''
+testing '[[ integers use shell arithmetic ]]' \
+  'n=4; [[ n+1 -eq 5 && n-1 -lt 9 ]] && echo yes' 'yes\n' '' ''
+testing '[[ invalid file descriptor preserves shell ]]' \
+  '[[ -t bogus ]] 2>/dev/null; echo "$?"' '2\n' '' ''
+testing '[[ grouped logic crosses input lines ]]' \
+  '[[ -n value &&
+      ( ! -d / || -n also ) ]] && echo yes' 'yes\n' '' ''
+testing '[[ unused conditional operands are not expanded ]]' \
+  '[[ ok || $(printf ran > skipped) ]];
+   [[ ! 1 && $(printf ran > skipped) || ( -n ok && ! -z ok ) ]] && [ ! -e skipped ] && echo yes' \
+  'yes\n' '' ''
 
 # The trailing space is because the \n gets stripped off otherwise
 testing 'quoting contexts nest' \

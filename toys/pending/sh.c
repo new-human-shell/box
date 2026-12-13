@@ -1594,11 +1594,15 @@ static char *skip_redir_prefix(char *word)
 }
 
 // parse next word from command line. Returns end, or 0 if need continuation
-// caller eats leading spaces. early = skip one quote block (or return start)
+// Caller eats leading spaces. Positive early skips one quote block,
+// negative early allows regular-expression syntax in an unquoted word.
 static char *parse_word(char *start, int early)
 {
   int ii, qq, qc = 0, quote = 0;
+  int regex = early<0, regex_group = 0;
   char *end = start, *ss;
+
+  if (regex) early = 0;
 
   // Handle redirections, <(), (( )) that only count at the start of word
   ss = skip_redir_prefix(end); // 123<<file- parses as 2 args: "123<<" "file-"
@@ -1606,7 +1610,7 @@ static char *parse_word(char *start, int early)
     toybuf[quote++]=')';
     end = ss;
   } else if ((ii = anystrz(ss, redirectors))) return ss+ii;
-  if (strstart(&end, "((")) toybuf[quote++] = 254;
+  if (!regex && strstart(&end, "((")) toybuf[quote++] = 254;
 
   // Array assignments are single words, including whitespace in their
   // subscripts and between the parentheses of a compound value.
@@ -1656,6 +1660,11 @@ static char *parse_word(char *start, int early)
     // space and flow control chars only end word when not quoted in any way
     } else {
       if (isspace(*end)) break;
+      if (regex && (*end=='(' || *end=='|' || (*end==')' && regex_group))) {
+        regex_group += (*end=='(')-(*end==')');
+        end++;
+        continue;
+      }
       ss = end + anystrz(end, ";;&\0;;\0;&\0;\0||\0|&\0|\0&&\0&\0(\0)\0");
       if (ss==end) ss += anystrz(end, redirectors);
       if (ss!=end) return (end==start) ? ss : end;
@@ -2463,6 +2472,16 @@ static void do_prompt(char *buf)
 #define NO_TILDE (1<<4)    // ~username/path
 #define NO_NULL  (1<<5)    // Expand to "" instead of NULL
 #define NO_IFS   (1<<6)    // Use ' ' instead of $IFS to combine $*
+#define SH_PATTERN (1<<7)  // Record quoted pattern metacharacters instead of globbing.
+
+static void quote_pattern(struct sh_arg *quoted, char *word, int start, int len)
+{
+  int end = start+len;
+
+  for (; start<end; start++)
+    if (word[start] && strchr("\\.^$*+?()[]{}|-!@", word[start]))
+      arg_add(quoted, (void *)(long)start);
+}
 
 static long long array_max(struct sh_vars *var)
 {
@@ -2562,6 +2581,7 @@ static int expand_arg_nobrace(struct sh_arg *arg, char *str, unsigned flags,
     if (!strchr("'\"\\$`"+2*(flags&NO_QUOTE), cc)) {
       if (str != new) new[oo] = cc;
       if (!(flags&NO_PATH) && !(qq&1)) collect_wildcards(new, oo, ant);
+      if ((flags&SH_PATTERN) && (qq&1)) quote_pattern(ant, new, oo, 1);
       oo++;
       continue;
     }
@@ -2578,8 +2598,11 @@ static int expand_arg_nobrace(struct sh_arg *arg, char *str, unsigned flags,
     else if (cc == '\'') {
       if (qq&1) new[oo++] = cc;
       else {
+        int start = oo;
+
         qq += 2;
         while ((cc = str[ii++]) != '\'') new[oo++] = cc;
+        if (flags&SH_PATTERN) quote_pattern(ant, new, start, oo-start);
       }
 
     // both types of subshell work the same, so do $( here not in '$' below
@@ -2641,13 +2664,20 @@ static int expand_arg_nobrace(struct sh_arg *arg, char *str, unsigned flags,
     } else if (!str[ii]) new[oo++] = cc;
     else if (cc=='\\') {
       if (str[ii]=='\n') ii++;
-      else new[oo++] = (!(qq&1) || strchr("\"\\$`", str[ii])) ? str[ii++] : cc;
+      else {
+        new[oo] = (!(qq&1) || strchr("\"\\$`", str[ii])) ? str[ii++] : cc;
+        if (flags&SH_PATTERN) quote_pattern(ant, new, oo, 1);
+        oo++;
+      }
 
     // $VARIABLE expansions
     } else if (cc == '$') {
       cc = *(ss = str+ii++);
       if (cc=='\'') {
+        int start = oo;
+
         for (s = str+ii; *s != '\''; oo += wcrtomb(new+oo, unescape2(&s, 0),0));
+        if (flags&SH_PATTERN) quote_pattern(ant, new, start, oo-start);
         ii = s-str+1;
 
         continue;
@@ -3075,7 +3105,10 @@ barf:
                        (jj ? strlen(str+ii) : 0) + 1);
         dd = sprintf(new + oo, "%.*s%s", (int)(ss-ifs), ifs,
           (nosplit&!jj) ? sep : "");
-        if (flags&NO_PATH) oo += dd;
+        if (flags&NO_PATH) {
+          if ((flags&SH_PATTERN) && (qq&1)) quote_pattern(ant, new, oo, dd);
+          oo += dd;
+        }
         else while (dd--) collect_wildcards(new, oo++, ant);
         if (jj) break;
 
@@ -3126,7 +3159,7 @@ barf:
 fail:
   if (str != new) free(new);
   free(deck.v);
-  if (ant!=&deck && ant->v) collect_wildcards("", 0, ant);
+  if (ant!=&deck && ant->v && !(flags&SH_PATTERN)) collect_wildcards("", 0, ant);
   if (measure) *measure = --ii;
 
   return !!arg;
@@ -3741,6 +3774,155 @@ qfail: // jump here instead of break to skip syntax_err()
   return pp->exit ? : ++pp->exit;
 }
 
+// Expand one conditional operand, keeping quoted pattern metacharacters literal.
+static char *conditional_word(struct sh_process *pp, char *word, int pattern)
+{
+  struct sh_arg expanded = {0}, quoted = {0};
+  char *value = 0;
+
+  if (!expand_arg_nobrace(&expanded, word, NO_SPLIT|NO_PATH|SH_PATTERN*!!pattern,
+    &pp->delete, &quoted, 0))
+  {
+    value = expanded.c ? *expanded.v : "";
+    if (quoted.c) {
+      char *start = value, *in, *out;
+      int mark = 0;
+
+      value = out = push_arg(&pp->delete, xmalloc(2*strlen(start)+1));
+      for (in = start; *in; in++) {
+        if (mark<quoted.c && in-start==(long)quoted.v[mark]) {
+          mark++;
+          if (pattern!=2 || strchr("\\.^$*+?()[]{}|", *in)) *out++ = '\\';
+        }
+        *out++ = *in;
+      }
+      *out = 0;
+    }
+  }
+  free(expanded.v);
+  free(quoted.v);
+
+  return value;
+}
+
+// Return a boolean, -1 for a syntax error, or -2 for an expansion/regex error.
+static int conditional_expr(struct sh_process *pp, char ***next, char **end,
+  int precedence, int run, int depth);
+
+// The shell's numeric comparisons accept arithmetic. Keep errors inside [[ ]].
+static int conditional_predicate(char **args, int len)
+{
+  char numbers[2][24], *s, *end;
+  long long number;
+  int i;
+
+  if (len==2 && !strcmp(args[0], "-t")) {
+    number = estrtol(s = args[1], &end, 10);
+    if (s==end || *end) {
+      sherror_msg("%s: integer expected", s);
+
+      return -2;
+    }
+
+    return !errno && number>=0 && number<=INT_MAX && isatty(number);
+  }
+  if (len==3 && anyfullz(args[1], "-eq\0-ne\0-lt\0-le\0-gt\0-ge\0"))
+    for (i = 0; i<2; i++) {
+      s = *nospace(&args[2*i]);
+      number = 0;
+      if (*s && (!recalculate(&number, &s, 0) || *s)) {
+        sherror_msg("%s: invalid arithmetic expression", args[2*i]);
+
+        return 0;
+      }
+      sprintf(args[2*i] = numbers[i], "%lld", number);
+    }
+
+  return !!test_primitive(args, &len);
+}
+
+static int conditional_primary(struct sh_process *pp, char ***next, char **end,
+  int run, int depth)
+{
+  char **word = *next, *args[3], *op = 0;
+  int not = 0, len = 1, i, result;
+
+  while (word<end && !strcmp(*word, "!")) word++, not ^= 1;
+  if (word==end) return -1;
+  if (!strcmp(*word, "(")) {
+    *next = word+1;
+    if (depth==256) return -1;
+    result = conditional_expr(pp, next, end, 1, run, depth+1);
+    if (result<0) return result;
+    if (*next==end || strcmp(**next, ")")) return -1;
+    ++*next;
+
+    return result^not;
+  }
+
+  if (word+1<end && anyfullz(word[1],
+    "==\0=~\0=\0!=\0<\0>\0-eq\0-ne\0-lt\0-le\0-gt\0-ge\0-ef\0-ot\0-nt\0"))
+  {
+    op = word[1];
+    len = 3;
+  } else if ((*word)[0]=='-' && (*word)[1] && !(*word)[2] &&
+    strchr("ahLbcdefgkpSusxwrznt", (*word)[1])) len = 2;
+  if (end-word<len) return -1;
+  *next = word+len;
+
+  for (i = 0; i<len; i++) {
+    if (anyfullz(word[i], "(\0)\0&&\0||\0&\0|\0;\0")) return -1;
+    if (run) {
+      int pattern = op && i==2 && strchr("=!", *op);
+
+      if (pattern && op[1]=='~') pattern = 2;
+      if (!(args[i] = conditional_word(pp, word[i], pattern))) return -2;
+    }
+  }
+  if (!run) return 0;
+  if (op && !strcmp(op, "=~")) {
+    regex_t regex;
+
+    if (!*args[2]) result = 1;
+    else if (!(result = regcomp(&regex, args[2], REG_EXTENDED|REG_NOSUB))) {
+      result = !regexec(&regex, args[0], 0, 0, 0);
+      regfree(&regex);
+    } else {
+      char message[128];
+
+      regerror(result, &regex, message, sizeof(message));
+      sherror_msg("invalid regular expression '%s': %s", args[2], message);
+
+      return -2;
+    }
+  } else if (op && strchr("=!", *op))
+    result = (!fnmatch(args[2], args[0], 0))^(*op=='!');
+  else if (len==1) result = **args!=0;
+  else if ((result = conditional_predicate(args, len))<0) return result;
+
+  return result^not;
+}
+
+static int conditional_expr(struct sh_process *pp, char ***next, char **end,
+  int precedence, int run, int depth)
+{
+  int result = conditional_primary(pp, next, end, run, depth);
+
+  while (result>=0 && *next<end) {
+    int priority = !strcmp(**next, "&&") ? 2 : !strcmp(**next, "||");
+    int right;
+
+    if (priority<precedence) break;
+    ++*next;
+    right = conditional_expr(pp, next, end, priority+1,
+      run && (priority==2 ? result : !result), depth);
+    if (right<0) return right;
+    result = (priority==2) ? result&&right : result||right;
+  }
+
+  return result;
+}
+
 // Handler called with all signals blocked, so no special locking needed.
 static void sig_fcall(int sig, siginfo_t *info, void *ucontext)
 {
@@ -3891,7 +4073,16 @@ static struct sh_process *run_command(int local)
   if ((s = arg->v[ii])) {
     // Skip [[ ]] and (( )) contents for now
     if (!smemcmp(s, "((", 2)) skiplen = 1;
-    else if (!strcmp(s, "[[")) while (strcmp(arg->v[ii+skiplen++], "]]"));
+    else if (!strcmp(s, "[[")) {
+      for (skiplen = 1; ii+skiplen<arg->c; skiplen++)
+        if (!strcmp(arg->v[ii+skiplen], "]]")) break;
+      if (ii+skiplen==arg->c) {
+        syntax_err("[[");
+        pp->exit = 2;
+        goto done;
+      }
+      skiplen++;
+    }
   }
 
   // Collect leading redirects and prefix assignments
@@ -3910,16 +4101,24 @@ static struct sh_process *run_command(int local)
   if (pp->exit || expand_redir(pp, arg, ii+skiplen)) goto done;
   local |= pp->arg.c;
 
-  // Handle internal variable expansion for (( )) and [[ ]] specially
+  // (( )) and [[ ]] allow trailing redirects but no trailing arguments.
   if (skiplen) {
-    // (()) and [[]] allow trailing redirects but not trailing arguments
-    if (pp->arg.c) syntax_err(*pp->arg.v);
-    else {
-// TODO: [[ ~ ] expands but ((~)) doesn't, what else?
-      for (jj = 0; jj<skiplen; jj++) if (expand_arg(&pp->arg, arg->v[ii+jj],
-        NO_SPLIT|(*arg->v[ii]=='(')*NO_PATH, &pp->delete)) break;
-      if (jj!=skiplen) pp->exit = 1;
-    }
+    if (pp->arg.c) {
+      syntax_err(*pp->arg.v);
+      pp->exit = 2;
+      goto done;
+    } else if (*arg->v[ii]=='[') {
+      char **word = arg->v+ii+1, **end = word+skiplen-2;
+
+      jj = conditional_expr(pp, &word, end, 1, 1, 0);
+      if (jj==-1 || (jj>=0 && word!=end)) {
+        syntax_err("[[");
+        jj = -1;
+      }
+      pp->exit = (jj<0) ? 2 : !jj;
+      goto done;
+    } else if (expand_arg(&pp->arg, arg->v[ii], NO_SPLIT|NO_PATH, &pp->delete))
+      pp->exit = 1;
   // Perform any assignments. They persist if not prefix assignment to
   // a command and output wasn't piped.
   } else for (jj = 0; jj<prefix.c && !pp->exit; jj++) {
@@ -4075,8 +4274,6 @@ static char *strglue(char **str, char *cut, char *add)
   return *str;
 }
 
-// TODO [[ ]] disables ( ) ! && || processing
-
 // Add a line of shell script to current shell function (appending to TT.ff->pl)
 // "line" is malloced memory which is consumed (and eventually freed).
 // call with NULL at EOF to flush (unfinished HERE doc for example)
@@ -4160,12 +4357,16 @@ if (DEBUG) dprintf(2, "%d parse_line %s\n", getpid(), line ? : "(NULL)");
       start = line = 0;
 
     // Nope, new segment if not self-managing type
-    } else if (pl->type < 128) pl = 0;
+    } else if (pl->type<128 &&
+      (!*expect || strcmp((*expect)->prev->data ? : "", "]]"))) pl = 0;
   }
 
   // Parse words, assemble argv[] pipelines, check flow control and HERE docs
   if (start) for (;;) {
+    int conditional;
+
     ex = *expect ? (*expect)->prev->data : 0;
+    conditional = ex && !strcmp(ex, "]]");
 
     // Look for << HERE redirections in completed pipeline segment
     if (pl && pl->count == -1) {
@@ -4204,7 +4405,8 @@ if (DEBUG) dprintf(2, "%d parse_line %s\n", getpid(), line ? : "(NULL)");
     if (*start=='#') while (*start) ++start;
 
     // Parse next word and detect overflow (too many nested quotes).
-    if ((end = parse_word(start, 0)) == (void *)1) goto flush;
+    if ((end = parse_word(start, -(conditional && arg && arg->c &&
+      !strcmp(arg->v[arg->c-1], "=~")))) == (void *)1) goto flush;
 if (DEBUG) dprintf(2, "%d %p(%d) %s word=%.*s\n", getpid(), pl, pl ? pl->type : -1, ex, (int)(end-start), end ? start : "");
 
     // End function declaration?
@@ -4227,6 +4429,15 @@ if (DEBUG) dprintf(2, "%d %p(%d) %s word=%.*s\n", getpid(), pl, pl ? pl->type : 
       arg->c = -arg->c;
 
       return 1;
+    }
+
+    // Keep boolean operators and grouping in the conditional segment.
+    if (conditional) {
+      if (end==start) break;
+      arg_add(arg, s = xstrndup(start, end-start));
+      if (!strcmp(s, "]]")) free(dlist_lpop(expect));
+      start = end;
+      continue;
     }
 
     // Ok, we have a word. What does it _mean_?
@@ -4440,12 +4651,7 @@ if (DEBUG) dprintf(2, "%d %p(%d) %s word=%.*s\n", getpid(), pl, pl ? pl->type : 
       continue;
 
     // flow control is the first word of a pipeline segment
-    } else if (arg->c>1) {
-      // Except that [[ ]] is a type 0 segment
-      if (ex && *ex==']' && !strcmp(s, ex)) free(dlist_lpop(expect));
-
-      continue;
-    }
+    } else if (arg->c>1) continue;
 
     // The "test" part of for/select loops can have (at most) one "in" line,
     // for {((;;))|name [in...]} do
