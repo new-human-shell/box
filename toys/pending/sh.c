@@ -53,15 +53,16 @@ USE_SH(NEWTOY(compgen, 0, TOYFLAG_NOFORK))
 USE_SH(NEWTOY(complete, 0, TOYFLAG_NOFORK))
 USE_SH(NEWTOY(compopt, 0, TOYFLAG_NOFORK))
 USE_SH(NEWTOY(continue, ">1", TOYFLAG_NOFORK))
-USE_SH(NEWTOY(declare, "gpAailunxr[!aA]", TOYFLAG_NOFORK))
- // TODO tpgfF
+USE_SH(NEWTOY(declare, "fFgpAailunxr[!aA]", TOYFLAG_NOFORK))
 USE_SH(NEWTOY(eval, 0, TOYFLAG_NOFORK))
 USE_SH(NEWTOY(exec, "^cla:", TOYFLAG_NOFORK))
 USE_SH(NEWTOY(exit, 0, TOYFLAG_NOFORK))
 USE_SH(NEWTOY(export, "np", TOYFLAG_NOFORK))
 USE_SH(NEWTOY(jobs, "lnprs", TOYFLAG_NOFORK))
 USE_SH(NEWTOY(local, "aA[!aA]", TOYFLAG_NOFORK))
+USE_SH(NEWTOY(mapfile, "^>1tu#<0d:", TOYFLAG_NOFORK))
 USE_SH(NEWTOY(read, "^ru#<0d:a:", TOYFLAG_NOFORK))
+USE_SH(OLDTOY(readarray, mapfile, TOYFLAG_NOFORK))
 USE_SH(NEWTOY(return, ">1", TOYFLAG_NOFORK))
 USE_SH(NEWTOY(set, 0, TOYFLAG_NOFORK))
 USE_SH(NEWTOY(shift, ">1", TOYFLAG_NOFORK))
@@ -170,6 +171,19 @@ config READ
     -d  Stop at DELIM's first byte, or NUL if empty
     -a  Assign words to a zero-based indexed array
 
+config MAPFILE
+  bool
+  default n
+  depends on SH
+  help
+    usage: mapfile [-t] [-u FD] [-d DELIM] [ARRAY]
+
+    Read records from standard input into a zero-based indexed array.
+    Without ARRAY, use MAPFILE.
+    -t  Remove the trailing delimiter from each record
+    -u  Read from FD instead of standard input
+    -d  End records at DELIM's first byte, or NUL if empty
+
 config SHOPT
   bool
   default n
@@ -271,10 +285,12 @@ config DECLARE
   default n
   depends on SH
   help
-    usage: declare [-gpAailunxr] [NAME...]
+    usage: declare [-fFgpAailunxr] [NAME...]
 
     Set or print variable attributes and values.
 
+    -f	Print function definitions
+    -F	Print function names
     -g	Use the global scope
     -p	Print variables instead of setting
     -A	Associative array
@@ -493,6 +509,10 @@ GLOBALS(
       char *a, *d;
       long u;
     } read;
+    struct {
+      char *d;
+      long u;
+    } mapfile;
   };
 
   // keep SECONDS here: used to work around compiler limitation in run_command()
@@ -869,6 +889,8 @@ static size_t array_slot(struct sh_array *array, int dict, const char *key,
   size_t i = 0;
 
   *found = 0;
+  if (!dict && array && array->count && array->entry[array->count-1].index<index)
+    return array->count;
   for (; array && i<array->count; i++) {
     struct sh_array_entry *entry = array->entry+i;
 
@@ -6270,6 +6292,60 @@ void read_main(void)
   toys.exitval = !complete;
 }
 
+#define FOR_mapfile
+#include "generated/flags.h"
+
+static void mapfile_record(struct sh_vars *array, long long index, char *line,
+  size_t len)
+{
+  char key[24];
+
+  line[len] = 0;
+  sprintf(key, "%lld", index);
+  array_set(array, key, line, 0);
+}
+
+void mapfile_main(void)
+{
+  struct sh_vars *array;
+  char *name = *toys.optargs ? : "MAPFILE", *line;
+  unsigned char delim = FLAG(d) ? *TT.mapfile.d : '\n', buf[4096];
+  size_t len = 0, cap = 64;
+  long long index = 0;
+  int fd, mode, i, got;
+
+  if (!*name || *varend(name)) return error_msg("invalid name: %s", name);
+  if (TT.mapfile.u>INT_MAX) return error_msg("invalid file descriptor");
+  fd = TT.mapfile.u;
+  if ((mode = fcntl(fd, F_GETFL))==-1 || (mode&O_ACCMODE)==O_WRONLY)
+    return error_msg("invalid file descriptor: %d", fd);
+  if (!(array = array_var(name, 0, VAR_ARRAY))) {
+    toys.exitval = 1;
+
+    return;
+  }
+  array_clear(array);
+  array->array = xzalloc(sizeof(*array->array));
+  line = xmalloc(cap);
+  for (;;) {
+    if ((got = read(fd, buf, sizeof(buf)))<=0) {
+      if (got<0 && errno==EINTR) continue;
+      if (got<0) perror_msg("read");
+      break;
+    }
+    for (i = 0; i<got; i++) {
+      if (len+1==cap) line = xrealloc(line, cap *= 2);
+      if (buf[i]!=delim || !FLAG(t)) line[len++] = buf[i];
+      if (buf[i]==delim) {
+        mapfile_record(array, index++, line, len);
+        len = 0;
+      }
+    }
+  }
+  if (got==0 && len) mapfile_record(array, index, line, len);
+  free(line);
+}
+
 #define FOR_trap
 #include "generated/flags.h"
 
@@ -6370,7 +6446,8 @@ void unset_main(void)
       if (!strcmp(*arg, TT.functions[ii]->name)) break;
     if (ii != TT.funcslen) {
       free_function(TT.functions[ii]);
-      memmove(TT.functions+ii, TT.functions+ii+1, TT.funcslen+1-ii);
+      memmove(TT.functions+ii, TT.functions+ii+1,
+        (TT.funcslen-- - ii)*sizeof(*TT.functions));
     }
   }
 }
@@ -6414,12 +6491,34 @@ void export_main(void)
 #define FOR_declare
 #include "generated/flags.h"
 
+static void declare_function(struct sh_function *function)
+{
+  if (FLAG(F)) printf("%s%s\n", toys.optc ? "" : "declare -f ", function->name);
+  else {
+    char *body = pl2str(function->pipeline, 0);
+
+    printf("%s ()\n%s\n", function->name, body);
+    free(body);
+  }
+}
+
 void declare_main(void)
 {
   unsigned uu, fl = toys.optflags&(FLAG(p)-1);
   char *ss, **arg;
   struct sh_fcall *ff = TT.ff;
 
+  if (FLAG(F) || FLAG(f)) {
+    if (!toys.optc) {
+      for (uu = 0; uu<TT.funcslen; uu++) declare_function(TT.functions[uu]);
+    } else for (arg = toys.optargs; *arg; arg++) {
+      for (uu = 0; uu<TT.funcslen && strcmp(*arg, TT.functions[uu]->name); uu++);
+      if (uu==TT.funcslen) toys.exitval = 1;
+      else declare_function(TT.functions[uu]);
+    }
+
+    return;
+  }
   if (FLAG(g)) ff = TT.ff->prev;
   else {
     while (ff!=TT.ff->prev && !ff->function) ff = ff->next;

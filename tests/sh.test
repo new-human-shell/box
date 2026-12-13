@@ -1088,6 +1088,17 @@ tst 'array parameter defaults expand the word before assignment' \
   'declare -A a; k="a key"; v="a value"
    echo "${a[$k]:=$v}" "${a[$k]:+set}" "${a[$k]}"' \
   'a value set a value\n'
+tst 'mapfile reads complete and final partial records from process substitution' \
+  'lines=(stale past data); mapfile -t lines < <(printf "one two\n\nlast")
+   printf "<%s>\n" "${lines[@]}"' \
+  '<one two>\n<>\n<last>\n'
+testing 'readarray keeps custom delimiters unless asked to trim' \
+  'readarray -d "|" < input; printf "<%s>\n" "${MAPFILE[@]}"' \
+  '<one|>\n<two words|>\n<|>\n<last>\n' 'one|two words||last' ''
+tst 'declare lists, prints and checks functions after unset' \
+  'f() { echo body; }; g() { echo second; }; declare -F f missing; echo "$?"
+   def=$(declare -f f); unset -f f; declare -F f g; echo "$?"; eval "$def"; f' \
+  'f\n1\ng\n1\nbody\n'
 
 tst 'prefix IFS applies only to read and arithmetic equality compares' \
   'set -- first second; IFS=: read -r -a parts <<< "left:right"
