@@ -735,6 +735,9 @@ shxpect 'set -u' I$'set -u; echo $walrus\n' REwalrus X
 testing 'source file' 'source input' 'hello\n' 'echo hello \\\n' ''
 testing '. file' '. input' 'hello\n' 'echo hello \\\n' ''
 testing 'source no newline' 'source input' 'hello \\\n' 'echo hello \\' ''
+testing 'forked commands do not rewind sourced scripts' \
+  'source input' '/a\nexactly once\n' \
+  'x=$(dirname /a/b)\nprintf "%s\\n" "$x" "exactly once"\n' ''
 testing 'BASH_SOURCE for a sourced file and its function' \
   'source input; show_source' 'input\ninput\n' \
   'echo "${BASH_SOURCE[0]}"\nshow_source() { echo "${BASH_SOURCE[0]}"; }\n' ''

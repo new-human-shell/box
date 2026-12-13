@@ -1756,14 +1756,23 @@ static void unredirect(int **urd)
   *urd = 0;
 }
 
-// TODO: waitpid(WNOHANG) to clean up zombies and catch background& ending
-static void subshell_callback(char **argv)
+static void close_child_sources(void)
 {
   struct sh_fcall *ff;
 
-  // Don't leave open filehandles to scripts in children
-  for (ff = TT.ff; ff!=TT.ff->prev; ff = ff->next)
-    if (ff->source) fclose(ff->source);
+  // fclose() on a buffered input stream can seek the script's shared
+  // descriptor backwards, causing the parent to read lines again.
+  for (ff = TT.ff; ff!=TT.ff->prev; ff = ff->next) if (ff->source) {
+    int fd = fileno(ff->source);
+
+    if (fd>2) close(fd);
+  }
+}
+
+// TODO: waitpid(WNOHANG) to clean up zombies and catch background& ending
+static void subshell_callback(char **argv)
+{
+  close_child_sources();
 
   // This depends on environ having been replaced by caller
   environ[1] = xmprintf("@%d,%d", getpid(), getppid());
@@ -4014,12 +4023,7 @@ static void sh_exec(char **argv)
     *sss = xmprintf("_=%s", ss);
 
     // Don't leave open filehandles to scripts in children
-    if (!TT.isexec) {
-      struct sh_fcall *ff;
-
-      for (ff = TT.ff; ff!=TT.ff->prev; ff = ff->next)
-        if (ff->source) fclose(ff->source);
-    }
+    if (!TT.isexec) close_child_sources();
 
     // Run builtin, exec command, or call shell script without #!
     toy_exec_which(tl, argv);
