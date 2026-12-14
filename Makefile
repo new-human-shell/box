@@ -115,3 +115,7 @@ run_root:
 
 help::
 	@cat scripts/help.txt
+
+
+.PHONY: db
+db: ; @cat -- README.md
